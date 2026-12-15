@@ -301,7 +301,9 @@ export function verifyEfipayWebhookSignature(
   rawBody: string,
   signatureHeader: string | null
 ): boolean {
-  if (!VFS_ENV.efipay.webhookSecret) return true;
+  if (!VFS_ENV.efipay.webhookSecret) {
+    return VFS_ENV.allowLocalFallback;
+  }
   if (!signatureHeader) return false;
 
   // Aceita igualdade direta ou assinatura HMAC-SHA256 hex

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getServerSession, isStaffSession } from "@/lib/auth/session";
+import { VfsPersistenceError } from "@/lib/aws/persistence";
 import {
   createPresignedDownloadUrl,
   isAllowedS3Key,
@@ -7,11 +8,12 @@ import {
   VFS_S3_FOLDERS,
   VfsStorageError,
 } from "@/lib/aws/s3-storage";
+import { ordersRepository } from "@/lib/repositories/orders-repository";
 
 /**
  * Resolve acesso seguro a arquivos do bucket S3 único via URL pré-assinada (GET).
  * - `documentos/...`: restrito à equipe (`Admin` ou `staff_ops`).
- * - `pedidos/nfe/...`: exige sessão autenticada.
+ * - `pedidos/nfe/<orderId>/...`: exige sessão autenticada e ownership do pedido (ou equipe).
  */
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -41,6 +43,40 @@ export async function GET(request: Request) {
         { error: "Documentos internos são restritos à equipe VFS Castanhas." },
         { status: 403 }
       );
+    }
+    if (
+      key.startsWith(`${VFS_S3_FOLDERS.pedidosNfe}/`) &&
+      !isStaffSession(session)
+    ) {
+      const rest = key.slice(`${VFS_S3_FOLDERS.pedidosNfe}/`.length);
+      const segments = rest.split("/");
+      const orderId = segments.length >= 2 ? segments[0] : "";
+      if (!orderId || !session.userId) {
+        return NextResponse.json(
+          { error: "NF-e restrita ao titular do pedido ou à equipe VFS Castanhas." },
+          { status: 403 }
+        );
+      }
+      try {
+        const order = await ordersRepository.getById(orderId);
+        if (!order || order.userId !== session.userId) {
+          return NextResponse.json(
+            { error: "NF-e restrita ao titular do pedido ou à equipe VFS Castanhas." },
+            { status: 403 }
+          );
+        }
+      } catch (err) {
+        if (err instanceof VfsPersistenceError) {
+          return NextResponse.json(
+            { error: err.message, code: err.code },
+            { status: 503 }
+          );
+        }
+        return NextResponse.json(
+          { error: "Erro ao validar permissão de acesso à NF-e." },
+          { status: 500 }
+        );
+      }
     }
   }
 

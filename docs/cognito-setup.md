@@ -13,7 +13,7 @@ Guia técnico de integração do portal **VFS Castanhas** (Next.js 16.5.1 + AWS 
 | **Região do Cognito** | `us-east-1` |
 | **ARN** | `arn:aws:cognito-idp:us-east-1:039287066861:userpool/us-east-1_XwSvfu9uz` |
 
-> **Atenção à região (Cross-Region):** O User Pool está provisionado em **`us-east-1`**, enquanto os demais serviços da plataforma (DynamoDB, S3, Bedrock e Lambda) usam `AWS_REGION=sa-east-1`. Sempre informe `--region us-east-1` nos comandos AWS CLI do Cognito e mantenha a variável dedicada `NEXT_PUBLIC_COGNITO_REGION=us-east-1`.
+> **Atenção à região (Cross-Region):** O User Pool está provisionado em **`us-east-1`**, enquanto os demais serviços da plataforma (DynamoDB, S3, Bedrock e Lambda) usam `AWS_REGION=us-east-1`. Sempre informe `--region us-east-1` nos comandos AWS CLI do Cognito e mantenha a variável dedicada `NEXT_PUBLIC_COGNITO_REGION=us-east-1`.
 
 ---
 

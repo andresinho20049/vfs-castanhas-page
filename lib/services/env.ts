@@ -1,5 +1,5 @@
 export const VFS_ENV = {
-  awsRegion: process.env.AWS_REGION ?? "sa-east-1",
+  awsRegion: process.env.AWS_REGION ?? "us-east-1",
   persistenceMode:
     (process.env.VFS_PERSISTENCE_MODE as "auto" | "dynamodb" | "memory") ??
     "auto",
@@ -24,7 +24,7 @@ export const VFS_ENV = {
       "vfs-users-chatbot-profile",
   },
   bedrock: {
-    region: process.env.VFS_BEDROCK_REGION ?? process.env.AWS_REGION ?? "sa-east-1",
+    region: process.env.VFS_BEDROCK_REGION ?? process.env.AWS_REGION ?? "us-east-1",
     modelId:
       process.env.VFS_BEDROCK_MODEL_ID ?? "andresinho20049/cajuzinho",
     modelArn: process.env.VFS_BEDROCK_MODEL_ARN ?? "",
