@@ -1,26 +1,247 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* Superfícies e fundos (calor costeiro-artesanal: areia / marfim / off-white) */
+  --vfs-bg-canvas: #faf6f0;
+  --vfs-bg-surface: #ffffff;
+  --vfs-bg-surface-alt: #f3ece1;
+  --vfs-bg-surface-warm: #ebe0d0;
+  --vfs-bg-ink: #1f1812;
+
+  /* Marca primária (castanha / caramelo tostado) */
+  --vfs-brand-primary: #8c4a1c;
+  --vfs-brand-primary-hover: #703913;
+  --vfs-brand-primary-soft: #f6e6d6;
+  --vfs-brand-primary-border: #dfb995;
+  --vfs-brand-accent: #c47b2b;
+
+  /* Marca secundária (litoral de Itanhaém — azul-esverdeado moderado) */
+  --vfs-brand-secondary: #1d5b63;
+  --vfs-brand-secondary-hover: #15464c;
+  --vfs-brand-secondary-soft: #e1f0f2;
+  --vfs-brand-secondary-border: #a9d2d7;
+
+  /* Estados semânticos (WCAG AA) */
+  --vfs-status-success: #1e6b45;
+  --vfs-status-success-soft: #e3f4eb;
+  --vfs-status-success-border: #a8dbbf;
+
+  --vfs-status-warning: #9a5404;
+  --vfs-status-warning-soft: #fef3df;
+  --vfs-status-warning-border: #f2cc8f;
+
+  --vfs-status-error: #b42318;
+  --vfs-status-error-soft: #fdeceb;
+  --vfs-status-error-border: #f5b5b0;
+
+  --vfs-status-info: #1d4e89;
+  --vfs-status-info-soft: #e6f0fa;
+  --vfs-status-info-border: #b3d0ee;
+
+  /* Texto e bordas (contraste WCAG AA+) */
+  --vfs-text-primary: #221912;
+  --vfs-text-secondary: #57483b;
+  --vfs-text-muted: #6e5d4f;
+  --vfs-text-inverse: #faf6f0;
+
+  --vfs-border-subtle: #e5d9c8;
+  --vfs-border-strong: #cbb9a1;
+  --vfs-focus-ring: #8c4a1c;
+
+  /* Elevações */
+  --vfs-shadow-card: 0 2px 10px -2px rgba(34, 25, 18, 0.06),
+    0 1px 3px rgba(34, 25, 18, 0.04);
+  --vfs-shadow-card-hover: 0 14px 28px -10px rgba(34, 25, 18, 0.14),
+    0 4px 10px -2px rgba(34, 25, 18, 0.05);
+  --vfs-shadow-drawer: 0 24px 56px -14px rgba(31, 24, 18, 0.28);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  /* Cores de superfície */
+  --color-canvas: var(--vfs-bg-canvas);
+  --color-surface: var(--vfs-bg-surface);
+  --color-surface-alt: var(--vfs-bg-surface-alt);
+  --color-surface-warm: var(--vfs-bg-surface-warm);
+  --color-ink-bg: var(--vfs-bg-ink);
+
+  /* Marca primária (Castanha) */
+  --color-brand: var(--vfs-brand-primary);
+  --color-brand-hover: var(--vfs-brand-primary-hover);
+  --color-brand-soft: var(--vfs-brand-primary-soft);
+  --color-brand-border: var(--vfs-brand-primary-border);
+  --color-brand-accent: var(--vfs-brand-accent);
+
+  /* Marca secundária (Litoral / B2B) */
+  --color-coastal: var(--vfs-brand-secondary);
+  --color-coastal-hover: var(--vfs-brand-secondary-hover);
+  --color-coastal-soft: var(--vfs-brand-secondary-soft);
+  --color-coastal-border: var(--vfs-brand-secondary-border);
+
+  /* Estados semânticos */
+  --color-status-success: var(--vfs-status-success);
+  --color-status-success-soft: var(--vfs-status-success-soft);
+  --color-status-success-border: var(--vfs-status-success-border);
+
+  --color-status-warning: var(--vfs-status-warning);
+  --color-status-warning-soft: var(--vfs-status-warning-soft);
+  --color-status-warning-border: var(--vfs-status-warning-border);
+
+  --color-status-error: var(--vfs-status-error);
+  --color-status-error-soft: var(--vfs-status-error-soft);
+  --color-status-error-border: var(--vfs-status-error-border);
+
+  --color-status-info: var(--vfs-status-info);
+  --color-status-info-soft: var(--vfs-status-info-soft);
+  --color-status-info-border: var(--vfs-status-info-border);
+
+  /* Texto e bordas */
+  --color-ink: var(--vfs-text-primary);
+  --color-ink-secondary: var(--vfs-text-secondary);
+  --color-ink-muted: var(--vfs-text-muted);
+  --color-ink-inverse: var(--vfs-text-inverse);
+
+  --color-sand-border: var(--vfs-border-subtle);
+  --color-sand-border-strong: var(--vfs-border-strong);
+
+  /* Tipografia */
+  --font-display: var(--font-vfs-display), Georgia, serif;
+  --font-sans: var(--font-vfs-sans), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-vfs-mono), ui-monospace, monospace;
+
+  /* Raios */
+  --radius-vfs-sm: 0.5rem;
+  --radius-vfs-md: 0.75rem;
+  --radius-vfs-lg: 1.125rem;
+  --radius-vfs-xl: 1.5rem;
+
+  /* Sombras */
+  --shadow-vfs-card: var(--vfs-shadow-card);
+  --shadow-vfs-card-hover: var(--vfs-shadow-card-hover);
+  --shadow-vfs-drawer: var(--vfs-shadow-drawer);
+
+  /* Animações semânticas */
+  --animate-vfs-fade-up: vfs-fade-up 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-vfs-scale-in: vfs-scale-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-vfs-drawer-in: vfs-drawer-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-vfs-cart-pop: vfs-cart-pop 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  --animate-vfs-status-pulse: vfs-status-pulse 2.4s ease-in-out infinite;
+  --animate-vfs-shimmer: vfs-shimmer 1.6s linear infinite;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@keyframes vfs-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vfs-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes vfs-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes vfs-cart-pop {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.14);
+  }
+  70% {
+    transform: scale(0.96);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes vfs-status-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+}
+
+@keyframes vfs-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+/* Utilitários reutilizáveis de motion e superfície */
+.vfs-card-interactive {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease;
+}
+
+.vfs-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--vfs-shadow-card-hover);
+  border-color: var(--vfs-border-strong);
+}
+
+.vfs-shimmer-surface {
+  background-image: linear-gradient(
+    90deg,
+    var(--vfs-bg-surface-alt) 25%,
+    var(--vfs-bg-surface-warm) 50%,
+    var(--vfs-bg-surface-alt) 75%
+  );
+  background-size: 200% 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .vfs-card-interactive:hover {
+    transform: none;
   }
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--vfs-bg-canvas);
+  color: var(--vfs-text-primary);
+  font-family: var(--font-sans);
+}
+
+:focus-visible {
+  outline: 2px solid var(--vfs-focus-ring);
+  outline-offset: 2px;
 }
