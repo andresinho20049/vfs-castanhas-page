@@ -530,8 +530,9 @@ cmd_update_app_client() {
     --argjson newLogouts "$logouts_json" \
     '
     .UserPoolClient
-    | del(.ClientSecret, .CreationDate, .LastModifiedDate)
+    | del(.ClientSecret, .CreationDate, .LastModifiedDate, .ClientType)
     | .SupportedIdentityProviders = (((.SupportedIdentityProviders // []) + ["COGNITO", "Google"]) | unique)
+    | .ExplicitAuthFlows = (((.ExplicitAuthFlows // []) + ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]) | unique)
     | .AllowedOAuthFlowsUserPoolClient = true
     | .AllowedOAuthFlows = ["code"]
     | .AllowedOAuthScopes = (((.AllowedOAuthScopes // []) + ["openid", "email", "profile"]) | unique)
@@ -551,6 +552,7 @@ cmd_update_app_client() {
     ClientId: .UserPoolClient.ClientId,
     ClientName: .UserPoolClient.ClientName,
     SupportedIdentityProviders: .UserPoolClient.SupportedIdentityProviders,
+    ExplicitAuthFlows: .UserPoolClient.ExplicitAuthFlows,
     AllowedOAuthFlows: .UserPoolClient.AllowedOAuthFlows,
     AllowedOAuthScopes: .UserPoolClient.AllowedOAuthScopes,
     CallbackURLs: .UserPoolClient.CallbackURLs,
