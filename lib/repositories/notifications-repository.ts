@@ -65,7 +65,7 @@ export const notificationsRepository = {
 
   async create(
     record: NotificationRecord,
-    sourceLambda = "vfs-castanhas-notifications-worker"
+    sourceLambda = VFS_ENV.lambda.notificationsFunctionName
   ): Promise<NotificationRecord> {
     const createdAt = new Date().toISOString();
     try {

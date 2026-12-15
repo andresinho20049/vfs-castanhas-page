@@ -238,3 +238,31 @@ test("generatePkcePair gera code_challenge S256 válido e mapCognitoError traduz
   assert.equal(badCode.code, "INVALID_CODE");
   assert.equal(badCode.status, 400);
 });
+
+test("getCognitoConfig aceita NEXT_PUBLIC_COGNITO_APP_CLIENT_ID e prioriza NEXT_PUBLIC_COGNITO_CLIENT_ID", () => {
+  const prevClientId = process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID;
+  const prevAppClientId = process.env.NEXT_PUBLIC_COGNITO_APP_CLIENT_ID;
+  const prevServerClientId = process.env.COGNITO_CLIENT_ID;
+  const prevServerAppClientId = process.env.COGNITO_APP_CLIENT_ID;
+
+  try {
+    delete process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID;
+    delete process.env.COGNITO_CLIENT_ID;
+    delete process.env.COGNITO_APP_CLIENT_ID;
+    process.env.NEXT_PUBLIC_COGNITO_APP_CLIENT_ID = "preview-app-client-123";
+
+    assert.equal(getCognitoConfig().clientId, "preview-app-client-123");
+
+    process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID = "primary-client-456";
+    assert.equal(getCognitoConfig().clientId, "primary-client-456");
+  } finally {
+    if (prevClientId === undefined) delete process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID;
+    else process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID = prevClientId;
+    if (prevAppClientId === undefined) delete process.env.NEXT_PUBLIC_COGNITO_APP_CLIENT_ID;
+    else process.env.NEXT_PUBLIC_COGNITO_APP_CLIENT_ID = prevAppClientId;
+    if (prevServerClientId === undefined) delete process.env.COGNITO_CLIENT_ID;
+    else process.env.COGNITO_CLIENT_ID = prevServerClientId;
+    if (prevServerAppClientId === undefined) delete process.env.COGNITO_APP_CLIENT_ID;
+    else process.env.COGNITO_APP_CLIENT_ID = prevServerAppClientId;
+  }
+});

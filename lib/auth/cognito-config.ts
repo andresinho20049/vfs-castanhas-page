@@ -40,7 +40,9 @@ export function getCognitoConfig(): CognitoConfig {
 
   const clientId = (
     process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID ||
+    process.env.NEXT_PUBLIC_COGNITO_APP_CLIENT_ID ||
     process.env.COGNITO_CLIENT_ID ||
+    process.env.COGNITO_APP_CLIENT_ID ||
     ""
   ).trim();
 
@@ -93,7 +95,11 @@ export function assertCognitoClientConfig(
   const missing: string[] = [];
   if (!config.region) missing.push("NEXT_PUBLIC_COGNITO_REGION");
   if (!config.userPoolId) missing.push("NEXT_PUBLIC_COGNITO_USER_POOL_ID");
-  if (!config.clientId) missing.push("NEXT_PUBLIC_COGNITO_CLIENT_ID");
+  if (!config.clientId) {
+    missing.push(
+      "NEXT_PUBLIC_COGNITO_CLIENT_ID (ou NEXT_PUBLIC_COGNITO_APP_CLIENT_ID)"
+    );
+  }
 
   if (missing.length > 0) {
     throw new CognitoAuthError(

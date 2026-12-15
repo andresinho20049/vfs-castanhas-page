@@ -1,0 +1,840 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  VFS Castanhas — Infraestrutura como Código (IaC) idempotente na us-east-1.
+  Provisiona 5 tabelas DynamoDB exclusivas, bucket S3 único (ou reaproveita existente),
+  3 funções AWS Lambda, regra EventBridge (janela de 7 dias), API Gateway HTTP (Cajuzinho)
+  e política IAM de menor privilégio para a execution role SSR do AWS Amplify Gen 3.
+  NÃO recria o User Pool Cognito existente (us-east-1_XwSvfu9uz).
+
+Parameters:
+  Username:
+    Type: String
+    Default: andresinho20049
+    AllowedPattern: "^[a-z0-9-]+$"
+    Description: Prefixo de usuário/owner da convenção $username.$region.$resource-name.$name.$environment
+
+  Region:
+    Type: String
+    Default: us-east-1
+    AllowedValues:
+      - us-east-1
+    Description: Região AWS unificada do projeto VFS Castanhas
+
+  Environment:
+    Type: String
+    Default: preview
+    AllowedValues:
+      - preview
+      - prod
+    Description: Ambiente alvo da stack (preview ou prod)
+
+  CognitoUserPoolId:
+    Type: String
+    Default: us-east-1_XwSvfu9uz
+    Description: ID do User Pool Cognito existente (NÃO é recriado por esta stack)
+
+  ExistingS3BucketName:
+    Type: String
+    Default: ""
+    Description: >-
+      Opcional. Informe o nome de um bucket S3 já existente (ex.: andresinho20049.us-east-1.vfs-castanha.prod)
+      para reaproveitá-lo sem conflito de criação. Vazio cria andresinho20049.us-east-1.s3.vfs-castanha.<env>.
+
+  BedrockModelId:
+    Type: String
+    Default: andresinho20049/cajuzinho
+    Description: Identificador do modelo proprietário Cajuzinho no Amazon Bedrock
+
+  BedrockModelArn:
+    Type: String
+    Default: ""
+    Description: Opcional. ARN do Custom Model Import do Cajuzinho no Amazon Bedrock (us-east-1)
+
+  BedrockInvokeRemote:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: Define se a Lambda do chatbot invoca o Amazon Bedrock remotamente
+
+  InternalOpsWebhookUrl:
+    Type: String
+    Default: ""
+    Description: Opcional. Webhook do canal interno operacional para envio da NF-e em anexo
+
+Conditions:
+  CreateNewS3Bucket: !Equals [!Ref ExistingS3BucketName, ""]
+  IsProd: !Equals [!Ref Environment, "prod"]
+
+Resources:
+  # ===========================================================================
+  # 1. Amazon DynamoDB — 5 Tabelas Exclusivas e Independentes
+  # ===========================================================================
+  ProductsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub "${Username}.${Region}.ddb.vfs-catalog-products.${Environment}"
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: productId
+          AttributeType: S
+        - AttributeName: entityType
+          AttributeType: S
+        - AttributeName: slug
+          AttributeType: S
+        - AttributeName: front
+          AttributeType: S
+        - AttributeName: category
+          AttributeType: S
+      KeySchema:
+        - AttributeName: productId
+          KeyType: HASH
+        - AttributeName: entityType
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI_Slug
+          KeySchema:
+            - AttributeName: slug
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: GSI_ChannelCategory
+          KeySchema:
+            - AttributeName: front
+              KeyType: HASH
+            - AttributeName: category
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: Project
+          Value: vfs-castanhas
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: CanonicalName
+          Value: !Sub "${Username}.${Region}.ddb.vfs-catalog-products.${Environment}"
+
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub "${Username}.${Region}.ddb.vfs-orders-deliveries.${Environment}"
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: orderId
+          AttributeType: S
+        - AttributeName: recordType
+          AttributeType: S
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: deliveryConfirmDeadlineAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: orderId
+          KeyType: HASH
+        - AttributeName: recordType
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI_UserOrders
+          KeySchema:
+            - AttributeName: userId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: GSI_StatusDeadline
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: deliveryConfirmDeadlineAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: Project
+          Value: vfs-castanhas
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: CanonicalName
+          Value: !Sub "${Username}.${Region}.ddb.vfs-orders-deliveries.${Environment}"
+
+  CommunityTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub "${Username}.${Region}.ddb.vfs-community-posts.${Environment}"
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: postId
+          AttributeType: S
+        - AttributeName: itemType
+          AttributeType: S
+        - AttributeName: publishStatus
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: postId
+          KeyType: HASH
+        - AttributeName: itemType
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI_PublishedFeed
+          KeySchema:
+            - AttributeName: publishStatus
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: Project
+          Value: vfs-castanhas
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: CanonicalName
+          Value: !Sub "${Username}.${Region}.ddb.vfs-community-posts.${Environment}"
+
+  ChatbotProfileTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub "${Username}.${Region}.ddb.vfs-users-chatbot-profile.${Environment}"
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: recordKey
+          AttributeType: S
+        - AttributeName: preferredFront
+          AttributeType: S
+        - AttributeName: lastInteractionAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+        - AttributeName: recordKey
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI_PreferredFront
+          KeySchema:
+            - AttributeName: preferredFront
+              KeyType: HASH
+            - AttributeName: lastInteractionAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: Project
+          Value: vfs-castanhas
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: CanonicalName
+          Value: !Sub "${Username}.${Region}.ddb.vfs-users-chatbot-profile.${Environment}"
+
+  NotificationsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub "${Username}.${Region}.ddb.vfs-user-notifications.${Environment}"
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: notificationKey
+          AttributeType: S
+        - AttributeName: readStatusCreatedAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+        - AttributeName: notificationKey
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI_UnreadByUser
+          KeySchema:
+            - AttributeName: userId
+              KeyType: HASH
+            - AttributeName: readStatusCreatedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: Project
+          Value: vfs-castanhas
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: CanonicalName
+          Value: !Sub "${Username}.${Region}.ddb.vfs-user-notifications.${Environment}"
+
+  # ===========================================================================
+  # 2. Amazon S3 — Bucket Único (organizado por produtos/imagens/, pedidos/nfe/,
+  #    comunidade/midia/, documentos/) — condicional para suportar bucket existente
+  # ===========================================================================
+  StorageBucket:
+    Type: AWS::S3::Bucket
+    Condition: CreateNewS3Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${Username}.${Region}.s3.vfs-castanha.${Environment}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders:
+              - "*"
+            AllowedMethods:
+              - GET
+              - PUT
+              - POST
+              - HEAD
+            AllowedOrigins:
+              - http://localhost:3000
+              - https://preview-by2p--vfs-castanhas-page.amplify.app
+              - https://vfscastanhas.andresinho20049.com.br
+            ExposedHeaders:
+              - ETag
+            MaxAge: 3600
+      Tags:
+        - Key: Project
+          Value: vfs-castanhas
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: CanonicalName
+          Value: !Sub "${Username}.${Region}.s3.vfs-castanha.${Environment}"
+
+  # ===========================================================================
+  # 3. IAM Execution Role das Funções AWS Lambda
+  # ===========================================================================
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${Username}.${Region}.iam.vfs-lambda-exec.${Environment}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: !Sub "vfs-lambda-data-access-${Environment}"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: DynamoDbAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:BatchGetItem
+                  - dynamodb:BatchWriteItem
+                Resource:
+                  - !GetAtt ProductsTable.Arn
+                  - !Sub "${ProductsTable.Arn}/index/*"
+                  - !GetAtt OrdersTable.Arn
+                  - !Sub "${OrdersTable.Arn}/index/*"
+                  - !GetAtt CommunityTable.Arn
+                  - !Sub "${CommunityTable.Arn}/index/*"
+                  - !GetAtt ChatbotProfileTable.Arn
+                  - !Sub "${ChatbotProfileTable.Arn}/index/*"
+                  - !GetAtt NotificationsTable.Arn
+                  - !Sub "${NotificationsTable.Arn}/index/*"
+              - Sid: S3SingleBucketFoldersAccess
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource:
+                  - !If
+                    - CreateNewS3Bucket
+                    - !Sub "arn:aws:s3:::${Username}.${Region}.s3.vfs-castanha.${Environment}/produtos/imagens/*"
+                    - !Sub "arn:aws:s3:::${ExistingS3BucketName}/produtos/imagens/*"
+                  - !If
+                    - CreateNewS3Bucket
+                    - !Sub "arn:aws:s3:::${Username}.${Region}.s3.vfs-castanha.${Environment}/pedidos/nfe/*"
+                    - !Sub "arn:aws:s3:::${ExistingS3BucketName}/pedidos/nfe/*"
+                  - !If
+                    - CreateNewS3Bucket
+                    - !Sub "arn:aws:s3:::${Username}.${Region}.s3.vfs-castanha.${Environment}/comunidade/midia/*"
+                    - !Sub "arn:aws:s3:::${ExistingS3BucketName}/comunidade/midia/*"
+                  - !If
+                    - CreateNewS3Bucket
+                    - !Sub "arn:aws:s3:::${Username}.${Region}.s3.vfs-castanha.${Environment}/documentos/*"
+                    - !Sub "arn:aws:s3:::${ExistingS3BucketName}/documentos/*"
+              - Sid: BedrockCajuzinhoInvoke
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                  - bedrock:Converse
+                  - bedrock:ConverseStream
+                Resource:
+                  - !Sub "arn:aws:bedrock:${Region}::foundation-model/*"
+                  - !Sub "arn:aws:bedrock:${Region}:${AWS::AccountId}:imported-model/*"
+                  - !Sub "arn:aws:bedrock:${Region}:${AWS::AccountId}:custom-model/*"
+                  - !Sub "arn:aws:bedrock:${Region}:${AWS::AccountId}:inference-profile/*"
+      Tags:
+        - Key: Project
+          Value: vfs-castanhas
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ===========================================================================
+  # 4. AWS Lambda — 3 Funções (Notificações, Ciclo de Vida de Pedidos, Chatbot)
+  # Nota AWS: Lambda FunctionName aceita apenas [a-zA-Z0-9-_] com máx. 64 chars.
+  # O nome canônico pontuado é preservado na tag CanonicalName e nos Outputs.
+  # O código compilado TypeScript é publicado pelo scripts/deploy-infra.sh.
+  # ===========================================================================
+  NotificationsWorkerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${Username}-${Region}-lambda-vfs-notif-worker-${Environment}"
+      RetentionInDays: !If [IsProd, 30, 14]
+
+  NotificationsWorkerFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: NotificationsWorkerLogGroup
+    Properties:
+      FunctionName: !Sub "${Username}-${Region}-lambda-vfs-notif-worker-${Environment}"
+      Description: !Sub "VFS Castanhas Notifications Worker (${Username}.${Region}.lambda.vfs-notifications-worker.${Environment})"
+      Runtime: nodejs22.x
+      Architectures:
+        - arm64
+      Handler: index.handler
+      Timeout: 30
+      MemorySize: 256
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Environment:
+        Variables:
+          VFS_USERNAME: !Ref Username
+          VFS_ENV_NAME: !Ref Environment
+          VFS_PERSISTENCE_MODE: dynamodb
+          VFS_ALLOW_LOCAL_FALLBACK: "false"
+          VFS_DDB_TABLE_NOTIFICATIONS: !Ref NotificationsTable
+          VFS_LAMBDA_NOTIFICATIONS_FN: !Sub "${Username}-${Region}-lambda-vfs-notif-worker-${Environment}"
+          VFS_INTERNAL_OPS_WEBHOOK_URL: !Ref InternalOpsWebhookUrl
+      Code:
+        ZipFile: |
+          exports.handler = async () => ({
+            ok: false,
+            bootstrap: true,
+            message: "Bootstrap placeholder. Execute ./scripts/deploy-infra.sh para publicar o bundle TypeScript."
+          });
+      Tags:
+        - Key: Project
+          Value: vfs-castanhas
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: CanonicalName
+          Value: !Sub "${Username}.${Region}.lambda.vfs-notifications-worker.${Environment}"
+
+  OrderLifecycleLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${Username}-${Region}-lambda-vfs-order-lifecycle-${Environment}"
+      RetentionInDays: !If [IsProd, 30, 14]
+
+  OrderLifecycleFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: OrderLifecycleLogGroup
+    Properties:
+      FunctionName: !Sub "${Username}-${Region}-lambda-vfs-order-lifecycle-${Environment}"
+      Description: !Sub "VFS Castanhas Order Lifecycle & 7d Sweep (${Username}.${Region}.lambda.vfs-order-lifecycle.${Environment})"
+      Runtime: nodejs22.x
+      Architectures:
+        - arm64
+      Handler: index.handler
+      Timeout: 60
+      MemorySize: 512
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Environment:
+        Variables:
+          VFS_USERNAME: !Ref Username
+          VFS_ENV_NAME: !Ref Environment
+          VFS_PERSISTENCE_MODE: dynamodb
+          VFS_ALLOW_LOCAL_FALLBACK: "false"
+          VFS_DDB_TABLE_ORDERS: !Ref OrdersTable
+          VFS_DDB_TABLE_NOTIFICATIONS: !Ref NotificationsTable
+          VFS_S3_BUCKET: !If
+            - CreateNewS3Bucket
+            - !Sub "${Username}.${Region}.s3.vfs-castanha.${Environment}"
+            - !Ref ExistingS3BucketName
+          VFS_LAMBDA_NOTIFICATIONS_FN: !Sub "${Username}-${Region}-lambda-vfs-notif-worker-${Environment}"
+          VFS_LAMBDA_ORDER_LIFECYCLE_FN: !Sub "${Username}-${Region}-lambda-vfs-order-lifecycle-${Environment}"
+          VFS_INTERNAL_OPS_WEBHOOK_URL: !Ref InternalOpsWebhookUrl
+      Code:
+        ZipFile: |
+          exports.handler = async () => ({
+            ok: false,
+            bootstrap: true,
+            message: "Bootstrap placeholder. Execute ./scripts/deploy-infra.sh para publicar o bundle TypeScript."
+          });
+      Tags:
+        - Key: Project
+          Value: vfs-castanhas
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: CanonicalName
+          Value: !Sub "${Username}.${Region}.lambda.vfs-order-lifecycle.${Environment}"
+
+  Order7DaySweepRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${Username}.${Region}.eb.vfs-order-7d-sweep.${Environment}"
+      Description: Varredura diária de pedidos SHIPPED cuja janela de 7 dias expirou sem manifestação
+      ScheduleExpression: rate(1 day)
+      State: ENABLED
+      Targets:
+        - Id: OrderLifecycle7DaySweep
+          Arn: !GetAtt OrderLifecycleFunction.Arn
+          Input: '{"type":"SWEEP_7D_DEADLINE"}'
+
+  Order7DaySweepPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref OrderLifecycleFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt Order7DaySweepRule.Arn
+
+  ChatbotCajuzinhoLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${Username}-${Region}-lambda-vfs-chatbot-cajuzinho-${Environment}"
+      RetentionInDays: !If [IsProd, 30, 14]
+
+  ChatbotCajuzinhoFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ChatbotCajuzinhoLogGroup
+    Properties:
+      FunctionName: !Sub "${Username}-${Region}-lambda-vfs-chatbot-cajuzinho-${Environment}"
+      Description: !Sub "VFS Castanhas Chatbot Cajuzinho (${Username}.${Region}.lambda.vfs-chatbot-cajuzinho.${Environment})"
+      Runtime: nodejs22.x
+      Architectures:
+        - arm64
+      Handler: index.handler
+      Timeout: 30
+      MemorySize: 512
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Environment:
+        Variables:
+          VFS_USERNAME: !Ref Username
+          VFS_ENV_NAME: !Ref Environment
+          VFS_PERSISTENCE_MODE: dynamodb
+          VFS_ALLOW_LOCAL_FALLBACK: "false"
+          VFS_DDB_TABLE_PRODUCTS: !Ref ProductsTable
+          VFS_DDB_TABLE_CHATBOT_PROFILE: !Ref ChatbotProfileTable
+          VFS_BEDROCK_REGION: !Ref Region
+          VFS_BEDROCK_MODEL_ID: !Ref BedrockModelId
+          VFS_BEDROCK_MODEL_ARN: !Ref BedrockModelArn
+          VFS_BEDROCK_INVOKE_REMOTE: !Ref BedrockInvokeRemote
+      Code:
+        ZipFile: |
+          exports.handler = async () => ({
+            statusCode: 503,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              error: "Bootstrap placeholder. Execute ./scripts/deploy-infra.sh para publicar o bundle TypeScript."
+            })
+          });
+      Tags:
+        - Key: Project
+          Value: vfs-castanhas
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: CanonicalName
+          Value: !Sub "${Username}.${Region}.lambda.vfs-chatbot-cajuzinho.${Environment}"
+
+  # ===========================================================================
+  # 5. Amazon API Gateway HTTP API v2 — Chatbot Cajuzinho
+  # ===========================================================================
+  ChatbotHttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub "${Username}.${Region}.apigw.vfs-chatbot-cajuzinho.${Environment}"
+      Description: API Gateway HTTP do assistente de vendas Cajuzinho (Bedrock + DynamoDB)
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins:
+          - http://localhost:3000
+          - https://preview-by2p--vfs-castanhas-page.amplify.app
+          - https://vfscastanhas.andresinho20049.com.br
+        AllowMethods:
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - content-type
+          - x-api-key
+          - authorization
+        MaxAge: 3600
+      Tags:
+        Project: vfs-castanhas
+        Environment: !Ref Environment
+        CanonicalName: !Sub "${Username}.${Region}.apigw.vfs-chatbot-cajuzinho.${Environment}"
+
+  ChatbotHttpApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ChatbotHttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ChatbotCajuzinhoFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  ChatbotHttpApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ChatbotHttpApi
+      RouteKey: "POST /chat"
+      Target: !Sub "integrations/${ChatbotHttpApiIntegration}"
+
+  ChatbotHttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref ChatbotHttpApi
+      StageName: "$default"
+      AutoDeploy: true
+
+  ChatbotApiGatewayLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ChatbotCajuzinhoFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${Region}:${AWS::AccountId}:${ChatbotHttpApi}/*/*/chat"
+
+  # ===========================================================================
+  # 6. IAM Managed Policy de Menor Privilégio — Role SSR do AWS Amplify Gen 3
+  # ===========================================================================
+  AmplifyRuntimePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${Username}.${Region}.iam.vfs-castanhas-runtime.${Environment}"
+      Description: >-
+        Política de menor privilégio para a execution role SSR do AWS Amplify Gen 3
+        (DynamoDB 5 tabelas, S3 bucket único, Lambdas, Bedrock e leitura do Cognito).
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: VfsDynamoDbTablesAndIndexes
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+              - dynamodb:Query
+              - dynamodb:Scan
+              - dynamodb:BatchGetItem
+              - dynamodb:BatchWriteItem
+            Resource:
+              - !GetAtt ProductsTable.Arn
+              - !Sub "${ProductsTable.Arn}/index/*"
+              - !GetAtt OrdersTable.Arn
+              - !Sub "${OrdersTable.Arn}/index/*"
+              - !GetAtt CommunityTable.Arn
+              - !Sub "${CommunityTable.Arn}/index/*"
+              - !GetAtt ChatbotProfileTable.Arn
+              - !Sub "${ChatbotProfileTable.Arn}/index/*"
+              - !GetAtt NotificationsTable.Arn
+              - !Sub "${NotificationsTable.Arn}/index/*"
+          - Sid: VfsS3SingleBucketListPrefixes
+            Effect: Allow
+            Action:
+              - s3:ListBucket
+            Resource:
+              - !If
+                - CreateNewS3Bucket
+                - !Sub "arn:aws:s3:::${Username}.${Region}.s3.vfs-castanha.${Environment}"
+                - !Sub "arn:aws:s3:::${ExistingS3BucketName}"
+            Condition:
+              StringLike:
+                s3:prefix:
+                  - "produtos/imagens/*"
+                  - "pedidos/nfe/*"
+                  - "comunidade/midia/*"
+                  - "documentos/*"
+          - Sid: VfsS3SingleBucketObjectOps
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:DeleteObject
+            Resource:
+              - !If
+                - CreateNewS3Bucket
+                - !Sub "arn:aws:s3:::${Username}.${Region}.s3.vfs-castanha.${Environment}/produtos/imagens/*"
+                - !Sub "arn:aws:s3:::${ExistingS3BucketName}/produtos/imagens/*"
+              - !If
+                - CreateNewS3Bucket
+                - !Sub "arn:aws:s3:::${Username}.${Region}.s3.vfs-castanha.${Environment}/pedidos/nfe/*"
+                - !Sub "arn:aws:s3:::${ExistingS3BucketName}/pedidos/nfe/*"
+              - !If
+                - CreateNewS3Bucket
+                - !Sub "arn:aws:s3:::${Username}.${Region}.s3.vfs-castanha.${Environment}/comunidade/midia/*"
+                - !Sub "arn:aws:s3:::${ExistingS3BucketName}/comunidade/midia/*"
+              - !If
+                - CreateNewS3Bucket
+                - !Sub "arn:aws:s3:::${Username}.${Region}.s3.vfs-castanha.${Environment}/documentos/*"
+                - !Sub "arn:aws:s3:::${ExistingS3BucketName}/documentos/*"
+          - Sid: VfsLambdaInvoke
+            Effect: Allow
+            Action:
+              - lambda:InvokeFunction
+            Resource:
+              - !GetAtt NotificationsWorkerFunction.Arn
+              - !GetAtt OrderLifecycleFunction.Arn
+              - !GetAtt ChatbotCajuzinhoFunction.Arn
+          - Sid: VfsBedrockInvoke
+            Effect: Allow
+            Action:
+              - bedrock:InvokeModel
+              - bedrock:InvokeModelWithResponseStream
+              - bedrock:Converse
+              - bedrock:ConverseStream
+            Resource:
+              - !Sub "arn:aws:bedrock:${Region}::foundation-model/*"
+              - !Sub "arn:aws:bedrock:${Region}:${AWS::AccountId}:imported-model/*"
+              - !Sub "arn:aws:bedrock:${Region}:${AWS::AccountId}:custom-model/*"
+              - !Sub "arn:aws:bedrock:${Region}:${AWS::AccountId}:inference-profile/*"
+          - Sid: VfsCognitoReadOnlyExistingPool
+            Effect: Allow
+            Action:
+              - cognito-idp:DescribeUserPool
+              - cognito-idp:ListGroups
+              - cognito-idp:ListUserPoolClients
+            Resource:
+              - !Sub "arn:aws:cognito-idp:${Region}:${AWS::AccountId}:userpool/${CognitoUserPoolId}"
+
+Outputs:
+  AwsRegion:
+    Description: Região AWS unificada da stack
+    Value: !Ref Region
+
+  Username:
+    Description: Prefixo de usuário da convenção de nomenclatura
+    Value: !Ref Username
+
+  EnvironmentName:
+    Description: Ambiente provisionado (preview ou prod)
+    Value: !Ref Environment
+
+  CognitoUserPoolId:
+    Description: ID do User Pool Cognito existente referenciado (não recriado)
+    Value: !Ref CognitoUserPoolId
+
+  ProductsTableName:
+    Description: Tabela DynamoDB de Catálogo/Produtos
+    Value: !Ref ProductsTable
+
+  OrdersTableName:
+    Description: Tabela DynamoDB de Pedidos e Entregas
+    Value: !Ref OrdersTable
+
+  CommunityTableName:
+    Description: Tabela DynamoDB de Comunidade
+    Value: !Ref CommunityTable
+
+  ChatbotProfileTableName:
+    Description: Tabela DynamoDB de Perfis e Histórico do Chatbot Cajuzinho
+    Value: !Ref ChatbotProfileTable
+
+  NotificationsTableName:
+    Description: Tabela DynamoDB de Notificações por Usuário
+    Value: !Ref NotificationsTable
+
+  S3BucketName:
+    Description: Bucket S3 único da VFS Castanhas
+    Value: !If
+      - CreateNewS3Bucket
+      - !Sub "${Username}.${Region}.s3.vfs-castanha.${Environment}"
+      - !Ref ExistingS3BucketName
+
+  NotificationsLambdaName:
+    Description: Nome físico da Lambda de Notificações
+    Value: !Ref NotificationsWorkerFunction
+
+  NotificationsLambdaCanonicalName:
+    Description: Nome canônico da Lambda de Notificações
+    Value: !Sub "${Username}.${Region}.lambda.vfs-notifications-worker.${Environment}"
+
+  OrderLifecycleLambdaName:
+    Description: Nome físico da Lambda de Ciclo de Vida de Pedidos
+    Value: !Ref OrderLifecycleFunction
+
+  OrderLifecycleLambdaCanonicalName:
+    Description: Nome canônico da Lambda de Ciclo de Vida de Pedidos
+    Value: !Sub "${Username}.${Region}.lambda.vfs-order-lifecycle.${Environment}"
+
+  ChatbotLambdaName:
+    Description: Nome físico da Lambda do Chatbot Cajuzinho
+    Value: !Ref ChatbotCajuzinhoFunction
+
+  ChatbotLambdaCanonicalName:
+    Description: Nome canônico da Lambda do Chatbot Cajuzinho
+    Value: !Sub "${Username}.${Region}.lambda.vfs-chatbot-cajuzinho.${Environment}"
+
+  ChatbotApiGatewayName:
+    Description: Nome do API Gateway HTTP do Chatbot Cajuzinho
+    Value: !Sub "${Username}.${Region}.apigw.vfs-chatbot-cajuzinho.${Environment}"
+
+  ChatbotApiGatewayUrl:
+    Description: Endpoint HTTPS POST /chat do Chatbot Cajuzinho
+    Value: !Sub "https://${ChatbotHttpApi}.execute-api.${Region}.amazonaws.com/chat"
+
+  RuntimeIamPolicyName:
+    Description: Nome da IAM Managed Policy para a role SSR do Amplify Gen 3
+    Value: !Sub "${Username}.${Region}.iam.vfs-castanhas-runtime.${Environment}"
+
+  RuntimeIamPolicyArn:
+    Description: ARN da IAM Managed Policy para anexar à role SSR do Amplify Gen 3
+    Value: !Ref AmplifyRuntimePolicy

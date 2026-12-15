@@ -1,30 +1,73 @@
+const DEFAULT_USERNAME = process.env.VFS_USERNAME ?? "andresinho20049";
+const DEFAULT_REGION = process.env.AWS_REGION ?? "us-east-1";
+const DEFAULT_ENVIRONMENT = process.env.VFS_ENV_NAME ?? "preview";
+
+/**
+ * Convenção oficial de nomenclatura VFS Castanhas:
+ * `$username.$region.$resource-name.$name.$environment`
+ */
+export function buildVfsResourceName(
+  resourceType: "ddb" | "s3" | "lambda" | "apigw" | "iam",
+  name: string,
+  options?: { username?: string; region?: string; environment?: string }
+): string {
+  const username = options?.username ?? DEFAULT_USERNAME;
+  const region = options?.region ?? DEFAULT_REGION;
+  const environment = options?.environment ?? DEFAULT_ENVIRONMENT;
+  return `${username}.${region}.${resourceType}.${name}.${environment}`;
+}
+
+/**
+ * AWS Lambda `FunctionName` aceita apenas `[a-zA-Z0-9-_]` (máx. 64 caracteres).
+ * Mantemos o mapeamento determinístico com hifens, preservando o nome canônico
+ * pontuado nas tags e outputs da stack CloudFormation.
+ */
+export function buildVfsLambdaFunctionName(
+  name: string,
+  options?: { username?: string; region?: string; environment?: string }
+): string {
+  const username = options?.username ?? DEFAULT_USERNAME;
+  const region = options?.region ?? DEFAULT_REGION;
+  const environment = options?.environment ?? DEFAULT_ENVIRONMENT;
+  return `${username}-${region}-lambda-${name}-${environment}`;
+}
+
 export const VFS_ENV = {
-  awsRegion: process.env.AWS_REGION ?? "us-east-1",
+  username: DEFAULT_USERNAME,
+  environment: DEFAULT_ENVIRONMENT,
+  awsRegion: DEFAULT_REGION,
   persistenceMode:
     (process.env.VFS_PERSISTENCE_MODE as "auto" | "dynamodb" | "memory") ??
     "auto",
   allowLocalFallback: process.env.VFS_ALLOW_LOCAL_FALLBACK !== "false",
   dynamoEndpoint: process.env.VFS_DDB_ENDPOINT ?? "",
   s3: {
-    bucket: process.env.VFS_S3_BUCKET ?? "vfs-castanhas-storage",
+    bucket:
+      process.env.VFS_S3_BUCKET ??
+      buildVfsResourceName("s3", "vfs-castanha"),
     endpoint: process.env.VFS_S3_ENDPOINT ?? "",
     publicBaseUrl: process.env.VFS_S3_PUBLIC_BASE_URL ?? "",
   },
   tables: {
     products:
-      process.env.VFS_DDB_TABLE_PRODUCTS ?? "vfs-catalog-products",
+      process.env.VFS_DDB_TABLE_PRODUCTS ??
+      buildVfsResourceName("ddb", "vfs-catalog-products"),
     orders:
-      process.env.VFS_DDB_TABLE_ORDERS ?? "vfs-orders-deliveries",
+      process.env.VFS_DDB_TABLE_ORDERS ??
+      buildVfsResourceName("ddb", "vfs-orders-deliveries"),
     notifications:
-      process.env.VFS_DDB_TABLE_NOTIFICATIONS ?? "vfs-user-notifications",
+      process.env.VFS_DDB_TABLE_NOTIFICATIONS ??
+      buildVfsResourceName("ddb", "vfs-user-notifications"),
     community:
-      process.env.VFS_DDB_TABLE_COMMUNITY ?? "vfs-community-posts",
+      process.env.VFS_DDB_TABLE_COMMUNITY ??
+      buildVfsResourceName("ddb", "vfs-community-posts"),
     chatbotProfile:
       process.env.VFS_DDB_TABLE_CHATBOT_PROFILE ??
-      "vfs-users-chatbot-profile",
+      buildVfsResourceName("ddb", "vfs-users-chatbot-profile"),
   },
   bedrock: {
-    region: process.env.VFS_BEDROCK_REGION ?? process.env.AWS_REGION ?? "us-east-1",
+    region:
+      process.env.VFS_BEDROCK_REGION ?? process.env.AWS_REGION ?? DEFAULT_REGION,
     modelId:
       process.env.VFS_BEDROCK_MODEL_ID ?? "andresinho20049/cajuzinho",
     modelArn: process.env.VFS_BEDROCK_MODEL_ARN ?? "",
@@ -38,10 +81,13 @@ export const VFS_ENV = {
   lambda: {
     notificationsFunctionName:
       process.env.VFS_LAMBDA_NOTIFICATIONS_FN ??
-      "vfs-castanhas-notifications-worker",
+      buildVfsLambdaFunctionName("vfs-notif-worker"),
     orderLifecycleFunctionName:
       process.env.VFS_LAMBDA_ORDER_LIFECYCLE_FN ??
-      "vfs-castanhas-order-lifecycle",
+      buildVfsLambdaFunctionName("vfs-order-lifecycle"),
+    chatbotFunctionName:
+      process.env.VFS_LAMBDA_CHATBOT_FN ??
+      buildVfsLambdaFunctionName("vfs-chatbot-cajuzinho"),
     internalOpsChannelWebhook:
       process.env.VFS_INTERNAL_OPS_WEBHOOK_URL ?? "",
   },
