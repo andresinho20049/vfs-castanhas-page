@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import type {
   CatalogProduct,
   CommunityPostRecord,
@@ -23,6 +23,14 @@ const brl = new Intl.NumberFormat("pt-BR", {
 
 type ConsoleTab = "produtos" | "pedidos" | "comunidade";
 
+const ALLOWED_IMAGE_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/avif",
+]);
+const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+
 const EMPTY_FORM = {
   id: "",
   name: "",
@@ -34,6 +42,11 @@ const EMPTY_FORM = {
   unitLabel: "pote",
   consultPrice: false,
   minVolumeNote: "",
+  highlightTag: "",
+  stockQuantity: "",
+  sku: "",
+  imageKey: "",
+  imageUrl: "",
 };
 
 export function ConsoleView() {
@@ -43,6 +56,11 @@ export function ConsoleView() {
   const [posts, setPosts] = useState<CommunityPostRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   const [form, setForm] = useState(EMPTY_FORM);
   const [postForm, setPostForm] = useState({
@@ -59,14 +77,32 @@ export function ConsoleView() {
         fetch("/api/orders?scope=all", { cache: "no-store" }),
         fetch("/api/community", { cache: "no-store" }),
       ]);
-      const prodData = (await prodRes.json()) as { products?: CatalogProduct[] };
+      const prodData = (await prodRes.json()) as {
+        products?: CatalogProduct[];
+        error?: string;
+      };
       const ordData = (await ordRes.json()) as { orders?: OrderRecord[] };
       const postData = (await postRes.json()) as {
         posts?: CommunityPostRecord[];
       };
+
+      if (!prodRes.ok) {
+        setFeedback({
+          type: "error",
+          text:
+            prodData.error ??
+            "Não foi possível consultar a tabela de produtos no DynamoDB.",
+        });
+      }
+
       setProducts(prodData.products ?? []);
       setOrders(ordData.orders ?? []);
       setPosts(postData.posts ?? []);
+    } catch {
+      setFeedback({
+        type: "error",
+        text: "Erro de rede ao carregar dados do console administrativo.",
+      });
     } finally {
       setLoading(false);
     }
@@ -84,11 +120,20 @@ export function ConsoleView() {
         if (cancelled) return;
         const prodData = (await prodRes.json()) as {
           products?: CatalogProduct[];
+          error?: string;
         };
         const ordData = (await ordRes.json()) as { orders?: OrderRecord[] };
         const postData = (await postRes.json()) as {
           posts?: CommunityPostRecord[];
         };
+        if (!prodRes.ok) {
+          setFeedback({
+            type: "error",
+            text:
+              prodData.error ??
+              "Não foi possível consultar a tabela de produtos no DynamoDB.",
+          });
+        }
         setProducts(prodData.products ?? []);
         setOrders(ordData.orders ?? []);
         setPosts(postData.posts ?? []);
@@ -102,9 +147,77 @@ export function ConsoleView() {
     };
   }, []);
 
+  async function handleImageFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setFeedback(null);
+
+    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+      setFeedback({
+        type: "error",
+        text: "Formato de imagem inválido. Utilize JPG, PNG, WEBP ou AVIF.",
+      });
+      return;
+    }
+
+    if (file.size > MAX_IMAGE_SIZE) {
+      setFeedback({
+        type: "error",
+        text: "A imagem excede o limite de 5 MB.",
+      });
+      return;
+    }
+
+    setUploadingImage(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("folder", "produtos/imagens");
+      fd.append("subfolder", form.sku || form.id || "catalogo");
+
+      const res = await fetch("/api/storage/upload", {
+        method: "POST",
+        body: fd,
+      });
+      const data = (await res.json()) as {
+        key?: string;
+        fileUrl?: string;
+        bucket?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data.key || !data.fileUrl) {
+        throw new Error(data.error ?? "Falha no upload para o S3.");
+      }
+
+      setForm((prev) => ({
+        ...prev,
+        imageKey: data.key ?? "",
+        imageUrl: data.fileUrl ?? "",
+      }));
+      setFeedback({
+        type: "success",
+        text: `Imagem enviada ao bucket S3 (${data.bucket}) em ${data.key}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Erro ao enviar imagem para o S3.",
+      });
+    } finally {
+      setUploadingImage(false);
+      e.target.value = "";
+    }
+  }
+
   async function handleSaveProduct(e: FormEvent) {
     e.preventDefault();
     setSaving(true);
+    setFeedback(null);
     try {
       const payload = {
         name: form.name,
@@ -116,6 +229,11 @@ export function ConsoleView() {
         unitLabel: form.unitLabel,
         consultPrice: form.consultPrice,
         minVolumeNote: form.minVolumeNote,
+        highlightTag: form.highlightTag || undefined,
+        stockQuantity: form.stockQuantity ? Number(form.stockQuantity) : undefined,
+        sku: form.sku || undefined,
+        imageKey: form.imageKey || undefined,
+        imageUrl: form.imageUrl || undefined,
       };
 
       const url = form.id ? `/api/products/${form.id}` : "/api/products";
@@ -126,20 +244,87 @@ export function ConsoleView() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      if (res.ok) {
-        setForm(EMPTY_FORM);
-        await loadAll();
+      const data = (await res.json()) as { error?: string };
+
+      if (!res.ok) {
+        throw new Error(data.error ?? "Erro ao salvar produto no DynamoDB.");
       }
+
+      setFeedback({
+        type: "success",
+        text: form.id
+          ? "Produto atualizado no DynamoDB e refletido no catálogo."
+          : "Novo produto cadastrado no DynamoDB e publicado no catálogo!",
+      });
+      setForm(EMPTY_FORM);
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Erro ao persistir produto no DynamoDB.",
+      });
     } finally {
       setSaving(false);
     }
   }
 
   async function handleToggleActive(product: CatalogProduct) {
-    await fetch(`/api/products/${product.id}`, {
+    setFeedback(null);
+    const res = await fetch(`/api/products/${product.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ active: !product.active }),
+    });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setFeedback({
+        type: "error",
+        text: data.error ?? "Falha ao alterar status do produto.",
+      });
+      return;
+    }
+    setFeedback({
+      type: "success",
+      text: product.active
+        ? `Produto "${product.name}" pausado no catálogo.`
+        : `Produto "${product.name}" reativado no catálogo.`,
+    });
+    await loadAll();
+  }
+
+  async function handleArchiveOrDelete(
+    product: CatalogProduct,
+    mode: "archive" | "hard"
+  ) {
+    if (
+      mode === "hard" &&
+      !window.confirm(
+        `Remover permanentemente "${product.name}" do DynamoDB (e sua imagem no S3)?`
+      )
+    ) {
+      return;
+    }
+    setFeedback(null);
+    const res = await fetch(`/api/products/${product.id}?mode=${mode}`, {
+      method: "DELETE",
+    });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setFeedback({
+        type: "error",
+        text: data.error ?? "Falha ao arquivar/remover produto.",
+      });
+      return;
+    }
+    setFeedback({
+      type: "success",
+      text:
+        mode === "hard"
+          ? `Produto "${product.name}" removido permanentemente.`
+          : `Produto "${product.name}" arquivado e ocultado do catálogo público.`,
     });
     await loadAll();
   }
@@ -156,15 +341,33 @@ export function ConsoleView() {
       unitLabel: p.unitLabel,
       consultPrice: p.consultPrice,
       minVolumeNote: p.minVolumeNote ?? "",
+      highlightTag: p.highlightTag ?? "",
+      stockQuantity: p.stockQuantity != null ? String(p.stockQuantity) : "",
+      sku: p.sku ?? "",
+      imageKey: p.imageKey ?? "",
+      imageUrl: p.imageUrl ?? "",
     });
+    setFeedback(null);
   }
 
-  async function handleOrderAction(orderId: string, action: "ship" | "expire_7d") {
-    await fetch(`/api/orders/${orderId}`, {
+  async function handleOrderAction(
+    orderId: string,
+    action: "validate_payment" | "ship" | "expire_7d"
+  ) {
+    setFeedback(null);
+    const res = await fetch(`/api/orders/${orderId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action }),
     });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setFeedback({
+        type: "error",
+        text: data.error ?? "Erro ao atualizar status do pedido.",
+      });
+      return;
+    }
     await loadAll();
   }
 
@@ -218,6 +421,19 @@ export function ConsoleView() {
           ))}
         </div>
       </header>
+
+      {feedback && (
+        <div
+          role={feedback.type === "error" ? "alert" : "status"}
+          className={`rounded-[var(--radius-vfs-md)] border px-4 py-3 text-sm font-medium ${
+            feedback.type === "error"
+              ? "border-status-error-border bg-status-error-soft text-status-error"
+              : "border-status-success-border bg-status-success-soft text-status-success"
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
 
       {loading ? (
         <div className="space-y-4">
@@ -358,63 +574,173 @@ export function ConsoleView() {
               className="h-10 w-full rounded-[var(--radius-vfs-sm)] border border-sand-border-strong bg-canvas px-3 text-sm text-ink"
             />
 
+            <div className="grid grid-cols-2 gap-3">
+              <input
+                type="text"
+                placeholder="SKU (opcional)"
+                value={form.sku}
+                onChange={(e) => setForm({ ...form, sku: e.target.value })}
+                className="h-10 rounded-[var(--radius-vfs-sm)] border border-sand-border-strong bg-canvas px-3 text-sm text-ink"
+              />
+              <input
+                type="number"
+                min="0"
+                placeholder="Estoque (opcional)"
+                value={form.stockQuantity}
+                onChange={(e) =>
+                  setForm({ ...form, stockQuantity: e.target.value })
+                }
+                className="h-10 rounded-[var(--radius-vfs-sm)] border border-sand-border-strong bg-canvas px-3 text-sm text-ink"
+              />
+            </div>
+
+            {/* Upload de imagem para bucket S3 único (produtos/imagens/...) */}
+            <div className="space-y-2 rounded-[var(--radius-vfs-md)] border border-dashed border-sand-border-strong bg-canvas/80 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="product-image-upload"
+                  className="text-xs font-semibold text-ink"
+                >
+                  Imagem do produto (S3: produtos/imagens/...)
+                </label>
+                {uploadingImage && (
+                  <span className="text-[11px] font-semibold text-coastal">
+                    Enviando ao S3...
+                  </span>
+                )}
+              </div>
+              <input
+                id="product-image-upload"
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/avif"
+                disabled={uploadingImage}
+                onChange={(e) => void handleImageFileChange(e)}
+                className="block w-full text-xs text-ink-secondary file:mr-3 file:rounded-full file:border-0 file:bg-brand-soft file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-brand hover:file:bg-brand-border/40"
+              />
+              {form.imageUrl && (
+                <div className="flex items-center gap-3 pt-1">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={form.imageUrl}
+                    alt="Preview do produto"
+                    className="h-12 w-12 rounded-[var(--radius-vfs-sm)] border border-sand-border object-cover"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-mono text-[11px] text-ink-muted">
+                      {form.imageKey}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          imageKey: "",
+                          imageUrl: "",
+                        }))
+                      }
+                      className="text-[11px] font-semibold text-status-error cursor-pointer"
+                    >
+                      Remover imagem selecionada
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <Button
               type="submit"
               variant="coastal"
               size="md"
-              loading={saving}
+              loading={saving || uploadingImage}
               className="w-full"
             >
-              {form.id ? "Salvar alterações" : "Cadastrar no catálogo"}
+              {form.id ? "Salvar alterações no DynamoDB" : "Cadastrar no catálogo"}
             </Button>
           </form>
 
           {/* Lista de Produtos */}
           <div className="space-y-3 lg:col-span-7">
-            {products.map((p) => (
-              <div
-                key={p.id}
-                className="flex flex-col justify-between gap-3 rounded-[var(--radius-vfs-lg)] border border-sand-border bg-surface p-4 shadow-vfs-card sm:flex-row sm:items-center"
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <FrontBadge front={p.front} compact />
-                    <StatusBadge status={p.active ? "success" : "neutral"}>
-                      {p.active ? "Ativo" : "Pausado"}
-                    </StatusBadge>
-                    <span className="font-mono text-[11px] text-ink-muted">
-                      {p.sku}
-                    </span>
-                  </div>
-                  <p className="font-display text-base font-semibold text-ink">
-                    {p.name}
-                  </p>
-                  <p className="text-xs text-ink-secondary">
-                    {p.category} • {p.presentation} •{" "}
-                    {p.consultPrice || p.price == null
-                      ? "Consulte o preço"
-                      : `${brl.format(p.price)} / ${p.unitLabel}`}
-                  </p>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => startEditProduct(p)}
-                  >
-                    Editar
-                  </Button>
-                  <Button
-                    variant={p.active ? "secondary" : "primary"}
-                    size="sm"
-                    onClick={() => void handleToggleActive(p)}
-                  >
-                    {p.active ? "Pausar" : "Ativar"}
-                  </Button>
-                </div>
+            {products.length === 0 ? (
+              <div className="rounded-[var(--radius-vfs-lg)] border border-dashed border-sand-border-strong bg-surface-alt/60 p-8 text-center text-sm text-ink-secondary">
+                Nenhum produto encontrado na tabela DynamoDB{" "}
+                <span className="font-mono font-semibold text-ink">
+                  vfs-catalog-products
+                </span>
+                . Cadastre o primeiro item ao lado.
               </div>
-            ))}
+            ) : (
+              products.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex flex-col justify-between gap-3 rounded-[var(--radius-vfs-lg)] border border-sand-border bg-surface p-4 shadow-vfs-card sm:flex-row sm:items-center"
+                >
+                  <div className="flex items-start gap-3">
+                    {p.imageUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={p.imageUrl}
+                        alt={p.name}
+                        className="h-14 w-14 shrink-0 rounded-[var(--radius-vfs-sm)] border border-sand-border object-cover"
+                      />
+                    )}
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <FrontBadge front={p.front} compact />
+                        <StatusBadge status={p.active ? "success" : "neutral"}>
+                          {p.active ? "Ativo" : "Pausado"}
+                        </StatusBadge>
+                        <span className="font-mono text-[11px] text-ink-muted">
+                          {p.sku}
+                        </span>
+                      </div>
+                      <p className="font-display text-base font-semibold text-ink">
+                        {p.name}
+                      </p>
+                      <p className="text-xs text-ink-secondary">
+                        {p.category} • {p.presentation} •{" "}
+                        {p.consultPrice || p.price == null
+                          ? "Consulte o preço"
+                          : `${brl.format(p.price)} / ${p.unitLabel}`}
+                        {typeof p.stockQuantity === "number"
+                          ? ` • Estoque: ${p.stockQuantity}`
+                          : ""}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap shrink-0 items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => startEditProduct(p)}
+                    >
+                      Editar
+                    </Button>
+                    <Button
+                      variant={p.active ? "secondary" : "primary"}
+                      size="sm"
+                      onClick={() => void handleToggleActive(p)}
+                    >
+                      {p.active ? "Pausar" : "Ativar"}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void handleArchiveOrDelete(p, "archive")}
+                    >
+                      Arquivar
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      onClick={() => void handleArchiveOrDelete(p, "hard")}
+                    >
+                      Remover
+                    </Button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       ) : tab === "pedidos" ? (
@@ -455,6 +781,27 @@ export function ConsoleView() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {order.nfeAttachmentUrl && (
+                  <a
+                    href={order.nfeAttachmentUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-9 items-center rounded-[var(--radius-vfs-sm)] border border-sand-border-strong bg-surface-alt px-3 text-xs font-semibold text-ink hover:bg-surface-warm"
+                  >
+                    Baixar NF-e (S3)
+                  </a>
+                )}
+                {order.status === "AWAITING_PAYMENT" && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() =>
+                      void handleOrderAction(order.id, "validate_payment")
+                    }
+                  >
+                    Validar pagamento + Gerar NF-e
+                  </Button>
+                )}
                 {order.status === "PREPARING" && (
                   <Button
                     variant="coastal"

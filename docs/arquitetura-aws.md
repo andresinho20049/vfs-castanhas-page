@@ -42,15 +42,14 @@ Configuração já presente no repositório (`package.json`, `amplify.jsonc`, `n
 
 ---
 
-## 3. IA e Chatbot (Amazon Bedrock + `cajuzinho`)
+## 3. IA e Chatbot (Amazon API Gateway → Lambda → Amazon Bedrock `cajuzinho`)
 
-- **Motor de IA:** **Amazon Bedrock** executando o modelo proprietário **`https://ollama.com/andresinho20049/cajuzinho`**.
-- **Papel no produto:** Recepcionista de vendas (triagem B2C/B2B, dúvidas sobre catálogo/conservação/revenda, orientação sobre a loja física em Itanhaém e fechamento de pedido).
-- **Memória e perfilamento:** Cada conversa é persistida na tabela de contato/perfil do chatbot vinculada ao `userId`, permitindo construir preferências (frente B2C/B2B, produtos recorrentes, faixa de volume) para ofertas mais adequadas.
-- **Contrato de `CardAction`:**
-  - O backend do chatbot valida e devolve ações estruturadas (`CardAction`) junto à resposta textual.
-  - Operações suportadas: `ADD_ITEMS` e `UPDATE_QUANTITIES` + CTA para redirecionar a `/pedido`.
-  - **Regra obrigatória:** O merge no carrinho é sempre **não destrutivo** — itens adicionados manualmente pelo cliente nunca são apagados.
+- **Fluxo ponta a ponta:** `ChatbotShell` (Next.js) → `POST /api/chat` (`lib/services/chatbot-service.ts`) → **Amazon API Gateway** (`VFS_CHAT_API_GATEWAY_URL`, com `x-api-key` opcional) → **AWS Lambda** (`lambdas/chatbot-cajuzinho/handler.ts`) → **Amazon Bedrock Runtime** (`ConverseCommand`) executando o LLM proprietário **`https://ollama.com/andresinho20049/cajuzinho`** (`VFS_BEDROCK_MODEL_ID` / `VFS_BEDROCK_MODEL_ARN`).
+- **Papel no produto (`lib/ai/cajuzinho-prompt.ts`):** Recepcionista de vendas (triagem B2C/B2B, reforço da confiança e abastecimento contínuo B2B com NF-e e janela de 7 dias, orientação presencial sobre a fábrica frente ao mar em Itanhaém ao lado da adega parceira com sinuca e fechamento no próprio chat sem transferir para WhatsApp).
+- **Memória e perfilamento:** Cada conversa é persistida na tabela exclusiva `vfs-users-chatbot-profile` (`PROFILE` + `MSG#<iso>#<id>`) e restaurada automaticamente via `GET /api/chat` para usuários autenticados (com fallback seguro para visitantes anônimos ou modo de desenvolvimento).
+- **Contrato de `CardAction` (`lib/cart/merge-cart.ts`):**
+  - O modelo emite blocos estruturados `<card_action>...</card_action>`, validados por `parseCajuzinhoResponse` com `mode: "MERGE_PRESERVE_MANUAL"`.
+  - **Regra obrigatória:** O merge no carrinho preserva integralmente os itens adicionados manualmente pelo cliente e, se o produto já existir no carrinho, ajusta apenas a quantidade.
 
 ```json
 {
@@ -79,33 +78,50 @@ Configuração já presente no repositório (`package.json`, `amplify.jsonc`, `n
 
 ## 5. Automação e Notificações (AWS Lambda)
 
-As funções **AWS Lambda** orquestram os eventos assíncronos desacoplados da navegação síncrona:
+As funções **AWS Lambda** (implementadas em `lambdas/` e invocadas via `lib/aws/lambda-dispatcher.ts` com `@aws-sdk/client-lambda`) orquestram os eventos assíncronos desacoplados da navegação síncrona:
 
-1. **Lambda de Caixa de Notificações do Usuário:**
-   - Escreve registros na tabela exclusiva `vfs-user-notifications` vinculada ao perfil do usuário.
-   - Eventos cobertos: confirmação de pagamento, NF-e emitida, pedido enviado, lembrete de confirmação de entrega, encerramento da janela de 7 dias e respostas da equipe na comunidade.
-2. **Lambda de Notificação Operacional Interna:**
-   - Acionada após geração da NF-e (`NFE_ISSUED` → `PREPARING`).
-   - Envia notificação ao **canal interno operacional** da VFS Castanhas com o **arquivo/PDF/XML da NF-e em anexo** para separação e despacho.
-3. **Lambda de Verificação da Janela de 7 Dias (Scheduler / EventBridge):**
-   - Monitora pedidos com status `SHIPPED` cujo prazo `deliveryConfirmDeadlineAt` (envio + 7 dias) expirou sem resposta do cliente.
-   - Encerra o questionário, atualiza status para `DELIVERED_AUTO_CONFIRMED`, grava o **apontamento de decurso de prazo** e envia notificação ao cliente.
+1. **Lambda `vfs-castanhas-notifications-worker` (`lambdas/notifications-worker/handler.ts`):**
+   - `USER_NOTIFICATION`: grava registros na tabela exclusiva `vfs-user-notifications` vinculada ao `userId`.
+   - `INTERNAL_OPS_NFE`: envia notificação ao **canal interno operacional** (`VFS_INTERNAL_OPS_WEBHOOK_URL`) com a **NF-e em anexo** (chave S3 + URL) para separação e despacho.
+2. **Lambda `vfs-castanhas-order-lifecycle` (`lambdas/order-lifecycle/handler.ts`):**
+   - `PAYMENT_CONFIRMED`: valida pagamento EfiPay, emite metadados/chave S3 da NF-e, atualiza pedido em `vfs-orders-deliveries` para `PREPARING` (com item de auditoria `EVENT#<iso>`) e dispara a Lambda de notificações (canal interno + cliente).
+   - `ORDER_SHIPPED`: confirma envio pela VFS Castanhas, grava `deliveryConfirmDeadlineAt = shippedAt + 7 dias` e notifica o cliente.
+   - `DELIVERY_FEEDBACK`: registra confirmação manual (`DELIVERED_CONFIRMED`) ou divergência (`DELIVERY_DISPUTED`).
+   - `SWEEP_7D_DEADLINE` (regra agendada no Amazon EventBridge): consulta `GSI_StatusDeadline` para pedidos `SHIPPED` vencidos, encerra o questionário, confirma automaticamente (`DELIVERED_AUTO_CONFIRMED`), grava o **apontamento formal** e notifica o cliente.
 
 ---
 
-## 6. Modelagem DynamoDB (Tabelas Exclusivas e Independentes)
+## 6. Modelagem DynamoDB (5 Tabelas Exclusivas e Independentes)
 
-Por diretriz arquitetural, cada domínio/frente possui **sua própria tabela DynamoDB independente**, facilitando isolamento de permissões IAM, escala dedicada, retenção e evolução sem acoplamento.
+Schemas declarativos definidos em `lib/aws/dynamodb-schemas.ts` e acessados pelos repositórios `@aws-sdk/lib-dynamodb` em `lib/repositories/`:
 
-| Tabela | Responsabilidade | Chave Primária (`PK` / `SK`) | GSIs Principais | Produtores / Consumidores |
-| :--- | :--- | :--- | :--- | :--- |
-| **`vfs-users-chatbot-profile`** | Contato, perfil comercial (B2C/B2B), preferências e histórico de conversas do chatbot para personalização de ofertas | `PK = USER#<userId>`<br>`SK = PROFILE` ou `MSG#<timestamp>#<msgId>` | `GSI1`: `segment` + `lastInteractionAt` | API do Chatbot (Bedrock `cajuzinho`), Console Admin (leitura de contexto) |
-| **`vfs-user-notifications`** | Caixa de notificações exclusiva vinculada ao perfil do usuário | `PK = USER#<userId>`<br>`SK = NOTIF#<createdAt>#<notifId>` | `GSI1`: `USER#<userId>` + `readStatus#createdAt` | **AWS Lambda** (escrita), Portal `/minha-conta/notificacoes` (leitura/marcar como lida) |
-| **`vfs-catalog-products`** | Catálogo de produtos, apresentações B2C (unidade/pote/caixa) e B2B (atacado/displays PDV), preços e status | `PK = PROD#<productId>`<br>`SK = META` ou `VARIANT#<variantId>` | `GSI1`: `slug`<br>`GSI2`: `channel` (`B2C`/`B2B`/`BOTH`) + `active#category` | Console Admin `/admin/produtos` (CRUD), Catálogo público e Chatbot (leitura) |
-| **`vfs-orders-deliveries`** | Pedidos, itens, transação EfiPay, metadados/anexo de NF-e, envio, questionário de 7 dias e apontamentos | `PK = ORDER#<orderId>`<br>`SK = META` ou `EVENT#<timestamp>` | `GSI1`: `USER#<userId>` + `createdAt`<br>`GSI2`: `status` + `deliveryConfirmDeadlineAt` | Checkout/EfiPay Webhook, Lambdas (NF-e / 7 dias), Histórico do Cliente e `/admin/pedidos` |
-| **`vfs-community-posts`** | Postagens da equipe da VFS Castanhas, novidades, dúvidas e comentários da comunidade | `PK = POST#<postId>`<br>`SK = META` ou `COMMENT#<createdAt>#<commentId>` | `GSI1`: `status` (`PUBLISHED`) + `publishedAt` | Console Admin `/admin/comunidade`, Portal `/comunidade` |
+| Tabela (Env Var) | Responsabilidade | Chave Primária (`HASH` / `RANGE`) | GSIs Provisionados |
+| :--- | :--- | :--- | :--- |
+| **`vfs-catalog-products`** (`VFS_DDB_TABLE_PRODUCTS`) | Catálogo B2C/B2B, preços unitários/caixas/volumes ou `consultPrice`, estoque (`stockQuantity`), status (`active`) e mídia S3 (`imageKey`/`imageUrl`) | `productId` (S) / `entityType` (`META` \| `VARIANT#<id>`) | `GSI_Slug` (`slug`)<br>`GSI_ChannelCategory` (`front`, `category`) |
+| **`vfs-orders-deliveries`** (`VFS_DDB_TABLE_ORDERS`) | Pedidos B2C/B2B, status EfiPay, referência/chave S3 da NF-e, envio, janela de **7 dias**, confirmação manual/automática e eventos de auditoria | `orderId` (S) / `recordType` (`META` \| `EVENT#<iso>`) | `GSI_UserOrders` (`userId`, `createdAt`)<br>`GSI_StatusDeadline` (`status`, `deliveryConfirmDeadlineAt`) |
+| **`vfs-community-posts`** (`VFS_DDB_TABLE_COMMUNITY`) | Postagens, avisos, dúvidas e interações publicadas pelo time da VFS Castanhas | `postId` (S) / `itemType` (`META` \| `COMMENT#<iso>#<id>`) | `GSI_PublishedFeed` (`publishStatus`, `createdAt`) |
+| **`vfs-users-chatbot-profile`** (`VFS_DDB_TABLE_CHATBOT_PROFILE`) | Contato, perfil de compra/preferências (`PROFILE`) e histórico de conversas (`MSG#<iso>#<id>`) por usuário | `userId` (S) / `recordKey` (`PROFILE` \| `MSG#<iso>#<id>`) | `GSI_PreferredFront` (`preferredFront`, `lastInteractionAt`) |
+| **`vfs-user-notifications`** (`VFS_DDB_TABLE_NOTIFICATIONS`) | Caixa de notificações exclusiva vinculada ao perfil do usuário, alimentada via AWS Lambda | `userId` (S) / `notificationKey` (`NOTIF#<iso>#<id>`) | `GSI_UnreadByUser` (`userId`, `readStatusCreatedAt`) |
 
-### Boas Práticas de Segurança e Operação no DynamoDB
-- **Menor privilégio (IAM):** A Lambda de notificações só precisa de permissão de escrita em `vfs-user-notifications`; o serviço do chatbot acessa `vfs-users-chatbot-profile` e leitura em `vfs-catalog-products`.
+### Variáveis de Ambiente e Estratégia de Fallback Local
+Consulte `../.env.example` para a lista completa sem segredos:
+- `AWS_REGION`, `VFS_PERSISTENCE_MODE` (`auto` | `dynamodb` | `memory`), `VFS_ALLOW_LOCAL_FALLBACK` (`true` em dev local; `false` em produção), `VFS_DDB_ENDPOINT` (opcional para DynamoDB Local/LocalStack).
+- Nomes das 5 tabelas (`VFS_DDB_TABLE_*`), **bucket S3 único** (`VFS_S3_BUCKET`, `VFS_S3_PUBLIC_BASE_URL`, `VFS_S3_ENDPOINT`), Lambdas (`VFS_LAMBDA_INVOKE_REMOTE`, `VFS_LAMBDA_NOTIFICATIONS_FN`, `VFS_LAMBDA_ORDER_LIFECYCLE_FN`, `VFS_INTERNAL_OPS_WEBHOOK_URL`), Bedrock (`VFS_BEDROCK_MODEL_ID`) e EfiPay (`EFIPAY_*`).
+- O catálogo (`lib/repositories/catalog-repository.ts`) persiste diretamente na tabela real `vfs-catalog-products` sem dependência de `getMemoryStore`, retornando erro `503` explícito (`VfsPersistenceError`) se a tabela ou credenciais ainda não estiverem provisionadas.
+
+---
+
+## 7. Armazenamento de Arquivos (Bucket Amazon S3 Único)
+
+Todos os arquivos da plataforma são centralizados em **um único bucket S3** (`VFS_S3_BUCKET`, padrão `vfs-castanhas-storage`), gerenciado pelo módulo `lib/aws/s3-storage.ts` e organizado por pastas e sub-pastas:
+
+| Prefixo / Pasta | Uso | Acesso |
+| :--- | :--- | :--- |
+| **`produtos/imagens/<sku-ou-id>/...`** | Fotos de castanhas, doces, displays PDV e variações | Upload admin (`/api/storage/upload`); leitura pública via CloudFront ou `/api/storage/file` |
+| **`pedidos/nfe/<orderId>/...`** | PDF/XML das NF-es emitidas e anexadas ao canal operacional | Restrito a usuários autenticados (URL pré-assinada curta) |
+| **`comunidade/midia/<postId>/...`** | Imagens e anexos das postagens da equipe | Upload equipe/admin; leitura pública controlada |
+| **`documentos/<subpasta>/...`** | Documentos operacionais e anexos internos | Restrito a usuários autenticados |
+
+### Boas Práticas de Segurança e Operação no DynamoDB e S3
+- **Menor privilégio (IAM):** A Lambda de notificações só precisa de escrita em `vfs-user-notifications`; o serviço do chatbot acessa `vfs-users-chatbot-profile` e leitura em `vfs-catalog-products`; o S3 valida prefixos permitidos, MIME types e tamanho máximo antes de gravar ou assinar URLs.
 - **Idempotência:** Webhooks da EfiPay e o job de encerramento dos 7 dias devem usar `ConditionExpression` no DynamoDB para evitar transições duplicadas de estado.
-- **Anexos binários (NF-e / imagens de catálogo):** Armazenar arquivos (PDF/XML da NF-e e mídia de produtos/comunidade) em bucket S3 dedicado, persistindo apenas a referência/chave no item da tabela DynamoDB correspondente.

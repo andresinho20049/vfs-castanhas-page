@@ -5,6 +5,7 @@ import {
   listProducts,
   type CreateProductInput,
 } from "@/lib/services/catalog-service";
+import { VfsPersistenceError } from "@/lib/aws/persistence";
 import type { ProductFrontScope } from "@/lib/brand";
 import type { ProductCategory } from "@/lib/types";
 
@@ -17,22 +18,37 @@ export async function GET(request: Request) {
     | null;
   const query = searchParams.get("q") ?? undefined;
   const includeInactive = searchParams.get("includeInactive") === "true";
+  const includeArchived = searchParams.get("includeArchived") === "true";
 
-  if (includeInactive) {
+  if (includeInactive || includeArchived) {
     const session = await getServerSession();
     if (session.role !== "admin" && session.role !== "staff_ops") {
       return NextResponse.json({ error: "Acesso restrito." }, { status: 403 });
     }
   }
 
-  const products = await listProducts({
-    front: front ?? undefined,
-    category: category ?? "all",
-    query,
-    includeInactive,
-  });
+  try {
+    const products = await listProducts({
+      front: front ?? undefined,
+      category: category ?? "all",
+      query,
+      includeInactive,
+      includeArchived,
+    });
 
-  return NextResponse.json({ products });
+    return NextResponse.json({ products });
+  } catch (err) {
+    if (err instanceof VfsPersistenceError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: 503 }
+      );
+    }
+    return NextResponse.json(
+      { error: "Erro ao consultar catálogo no DynamoDB." },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(request: Request) {
@@ -55,6 +71,19 @@ export async function POST(request: Request) {
     );
   }
 
-  const created = await createProduct(body);
-  return NextResponse.json({ product: created }, { status: 201 });
+  try {
+    const created = await createProduct(body);
+    return NextResponse.json({ product: created }, { status: 201 });
+  } catch (err) {
+    if (err instanceof VfsPersistenceError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: 503 }
+      );
+    }
+    return NextResponse.json(
+      { error: "Erro ao cadastrar produto no DynamoDB." },
+      { status: 500 }
+    );
+  }
 }

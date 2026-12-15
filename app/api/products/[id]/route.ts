@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth/session";
-import { updateProduct } from "@/lib/services/catalog-service";
+import {
+  archiveProduct,
+  deleteProduct,
+  updateProduct,
+} from "@/lib/services/catalog-service";
+import { VfsPersistenceError } from "@/lib/aws/persistence";
 import type { CatalogProduct } from "@/lib/types";
 
 export async function PATCH(
@@ -24,13 +29,76 @@ export async function PATCH(
     return NextResponse.json({ error: "Payload inválido." }, { status: 400 });
   }
 
-  const updated = await updateProduct(id, patch);
-  if (!updated) {
+  try {
+    const updated = await updateProduct(id, patch);
+    if (!updated) {
+      return NextResponse.json(
+        { error: "Produto não encontrado." },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({ product: updated });
+  } catch (err) {
+    if (err instanceof VfsPersistenceError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: 503 }
+      );
+    }
     return NextResponse.json(
-      { error: "Produto não encontrado." },
-      { status: 404 }
+      { error: "Erro ao atualizar produto no DynamoDB." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const session = await getServerSession();
+  if (!session.authenticated || session.role !== "admin") {
+    return NextResponse.json(
+      { error: "Permissão administrativa necessária." },
+      { status: 403 }
     );
   }
 
-  return NextResponse.json({ product: updated });
+  const { id } = await context.params;
+  const { searchParams } = new URL(request.url);
+  const mode = searchParams.get("mode") ?? "archive";
+
+  try {
+    if (mode === "hard") {
+      const removed = await deleteProduct(id);
+      if (!removed) {
+        return NextResponse.json(
+          { error: "Produto não encontrado." },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({ ok: true, mode: "hard" });
+    }
+
+    const archived = await archiveProduct(id);
+    if (!archived) {
+      return NextResponse.json(
+        { error: "Produto não encontrado." },
+        { status: 404 }
+      );
+    }
+    return NextResponse.json({ ok: true, mode: "archive", product: archived });
+  } catch (err) {
+    if (err instanceof VfsPersistenceError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: 503 }
+      );
+    }
+    return NextResponse.json(
+      { error: "Erro ao remover/arquivar produto no DynamoDB." },
+      { status: 500 }
+    );
+  }
 }

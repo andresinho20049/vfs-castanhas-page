@@ -11,11 +11,20 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import type { CommercialFront } from "@/lib/brand";
-import type { CartItem, OrderItem, UserSession } from "@/lib/types";
+import type {
+  CartItem,
+  ChatbotMessageRecord,
+  OrderItem,
+  UserSession,
+} from "@/lib/types";
 import type {
   CartCardAction,
   ChatMessage,
 } from "@/components/chatbot/chatbot-shell";
+import {
+  mergeCardActionIntoCart,
+  mergeReorderIntoCart,
+} from "@/lib/cart/merge-cart";
 
 const CART_STORAGE_KEY = "vfs_castanhas_cart_v1";
 
@@ -150,9 +159,10 @@ export function VfsProvider({ children }: { children: ReactNode }) {
           setActiveFront(data.session.preferredFront);
         }
         if (data.session.authenticated) {
-          const notifRes = await fetch("/api/notifications", {
-            cache: "no-store",
-          });
+          const [notifRes, chatRes] = await Promise.all([
+            fetch("/api/notifications", { cache: "no-store" }),
+            fetch("/api/chat", { cache: "no-store" }),
+          ]);
           if (notifRes.ok && !cancelled) {
             const notifData = (await notifRes.json()) as {
               notifications?: Array<{ read: boolean }>;
@@ -160,6 +170,22 @@ export function VfsProvider({ children }: { children: ReactNode }) {
             setUnreadNotifications(
               (notifData.notifications ?? []).filter((n) => !n.read).length
             );
+          }
+          if (chatRes.ok && !cancelled) {
+            const chatData = (await chatRes.json()) as {
+              messages?: ChatbotMessageRecord[];
+            };
+            if (chatData.messages && chatData.messages.length > 0) {
+              setMessages([
+                ...WELCOME_MESSAGES,
+                ...chatData.messages.map((m) => ({
+                  id: m.messageId,
+                  sender: m.sender,
+                  text: m.text,
+                  timestampLabel: m.sender === "assistant" ? "Cajuzinho" : "Você",
+                })),
+              ]);
+            }
           }
         }
       } catch {
@@ -225,30 +251,7 @@ export function VfsProvider({ children }: { children: ReactNode }) {
    */
   const applyCardAction = useCallback(
     (action: CartCardAction) => {
-      setCart((prev) => {
-        const next = [...prev];
-        for (const incoming of action.items) {
-          const idx = next.findIndex((c) => c.productId === incoming.productId);
-          if (idx >= 0) {
-            next[idx] = {
-              ...next[idx],
-              quantity: Math.max(1, next[idx].quantity + incoming.quantityDelta),
-            };
-          } else {
-            next.push({
-              productId: incoming.productId,
-              name: incoming.name,
-              presentation: incoming.presentation,
-              unitPrice: incoming.unitPrice ?? null,
-              unitLabel: "unidade",
-              quantity: Math.max(1, incoming.quantityDelta),
-              source: "card_action",
-              front: activeFront,
-            });
-          }
-        }
-        return next;
-      });
+      setCart((prev) => mergeCardActionIntoCart(prev, action, activeFront));
       setCartPulseKey((k) => k + 1);
       setChatOpen(false);
       router.push(action.redirectTo || "/checkout");
@@ -262,30 +265,7 @@ export function VfsProvider({ children }: { children: ReactNode }) {
    */
   const reorderFromOrder = useCallback(
     (items: OrderItem[]) => {
-      setCart((prev) => {
-        const next = [...prev];
-        for (const item of items) {
-          const idx = next.findIndex((c) => c.productId === item.productId);
-          if (idx >= 0) {
-            next[idx] = {
-              ...next[idx],
-              quantity: next[idx].quantity + item.quantity,
-            };
-          } else {
-            next.push({
-              productId: item.productId,
-              name: item.name,
-              presentation: item.presentation,
-              unitPrice: item.unitPrice,
-              unitLabel: item.unitLabel,
-              quantity: item.quantity,
-              source: "reorder",
-              front: item.front,
-            });
-          }
-        }
-        return next;
-      });
+      setCart((prev) => mergeReorderIntoCart(prev, items));
       setCartPulseKey((k) => k + 1);
       router.push("/checkout");
     },

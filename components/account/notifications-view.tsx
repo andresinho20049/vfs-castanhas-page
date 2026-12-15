@@ -16,13 +16,22 @@ export function NotificationsView() {
     setError(null);
     try {
       const res = await fetch("/api/notifications", { cache: "no-store" });
-      if (!res.ok) throw new Error("Falha ao buscar notificações.");
       const data = (await res.json()) as {
-        notifications: NotificationRecord[];
+        notifications?: NotificationRecord[];
+        error?: string;
       };
-      setNotifications(data.notifications);
-    } catch {
-      setError("Não foi possível carregar sua caixa de notificações.");
+      if (!res.ok) {
+        throw new Error(
+          data.error ?? "Falha ao buscar notificações no DynamoDB."
+        );
+      }
+      setNotifications(data.notifications ?? []);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Não foi possível carregar sua caixa de notificações."
+      );
     } finally {
       setLoading(false);
     }
@@ -33,14 +42,23 @@ export function NotificationsView() {
     async function init() {
       try {
         const res = await fetch("/api/notifications", { cache: "no-store" });
-        if (!res.ok) throw new Error("Falha ao buscar notificações.");
         const data = (await res.json()) as {
-          notifications: NotificationRecord[];
+          notifications?: NotificationRecord[];
+          error?: string;
         };
-        if (!cancelled) setNotifications(data.notifications);
-      } catch {
+        if (!res.ok) {
+          throw new Error(
+            data.error ?? "Falha ao buscar notificações no DynamoDB."
+          );
+        }
+        if (!cancelled) setNotifications(data.notifications ?? []);
+      } catch (err) {
         if (!cancelled) {
-          setError("Não foi possível carregar sua caixa de notificações.");
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Não foi possível carregar sua caixa de notificações."
+          );
         }
       } finally {
         if (!cancelled) setLoading(false);

@@ -1,7 +1,20 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth/session";
-import { generateCajuzinhoReply } from "@/lib/services/chatbot-service";
+import {
+  generateCajuzinhoReply,
+  getChatbotHistory,
+} from "@/lib/services/chatbot-service";
 import type { CommercialFront } from "@/lib/brand";
+
+export async function GET() {
+  const session = await getServerSession();
+  if (!session.authenticated || !session.userId) {
+    return NextResponse.json({ profile: null, messages: [] });
+  }
+
+  const history = await getChatbotHistory(session.userId);
+  return NextResponse.json(history);
+}
 
 export async function POST(request: Request) {
   const session = await getServerSession();

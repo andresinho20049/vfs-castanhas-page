@@ -131,9 +131,24 @@ export function CheckoutView() {
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-ink-muted">NF-e</dt>
+              <dt className="text-xs text-ink-muted">NF-e (Bucket S3)</dt>
               <dd className="font-mono font-semibold text-ink">
-                {createdOrder.nfeNumber ?? "Aguardando validação"}
+                {createdOrder.nfeNumber ? (
+                  createdOrder.nfeAttachmentUrl ? (
+                    <a
+                      href={createdOrder.nfeAttachmentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-brand underline underline-offset-4 hover:text-brand-hover"
+                    >
+                      {createdOrder.nfeNumber} (baixar)
+                    </a>
+                  ) : (
+                    createdOrder.nfeNumber
+                  )
+                ) : (
+                  "Aguardando validação do pagamento"
+                )}
               </dd>
             </div>
             <div>
@@ -151,6 +166,38 @@ export function CheckoutView() {
               </dd>
             </div>
           </dl>
+
+          {createdOrder.paymentDetails?.pixCopyPaste && (
+            <div className="mt-4 space-y-1.5 rounded-[var(--radius-vfs-md)] border border-coastal-border bg-coastal-soft/50 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wide text-coastal">
+                Pix Copia e Cola (EfiPay)
+              </p>
+              <p className="break-all font-mono text-xs text-ink">
+                {createdOrder.paymentDetails.pixCopyPaste}
+              </p>
+            </div>
+          )}
+
+          {createdOrder.paymentDetails?.boletoBarcode && (
+            <div className="mt-4 space-y-1.5 rounded-[var(--radius-vfs-md)] border border-brand-border bg-brand-soft/45 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wide text-brand">
+                Linha Digitável do Boleto (EfiPay)
+              </p>
+              <p className="break-all font-mono text-xs text-ink">
+                {createdOrder.paymentDetails.boletoBarcode}
+              </p>
+              {createdOrder.paymentDetails.boletoPdfUrl && (
+                <a
+                  href={createdOrder.paymentDetails.boletoPdfUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex text-xs font-semibold text-brand underline underline-offset-4"
+                >
+                  Abrir PDF do boleto →
+                </a>
+              )}
+            </div>
+          )}
 
           <div className="mt-6 flex flex-wrap gap-3">
             <Link

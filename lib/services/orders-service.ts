@@ -1,55 +1,57 @@
 import type { CommercialFront } from "@/lib/brand";
 import type { OrderItem, OrderRecord, PaymentMethod } from "@/lib/types";
-import { getMemoryStore } from "@/lib/services/store";
-import { VFS_ENV } from "@/lib/services/env";
-import {
-  enqueueUserNotification,
-  notifyInternalOpsWithNfe,
-} from "@/lib/services/notifications-service";
+import { ordersRepository } from "@/lib/repositories/orders-repository";
+import { dispatchOrderLifecycleLambda } from "@/lib/aws/lambda-dispatcher";
+import { createEfipayCharge } from "@/lib/payments/efipay-client";
 
 export interface CreateOrderInput {
   userId: string;
   customerName: string;
   customerDocument: string;
+  customerEmail?: string;
   front: CommercialFront;
   paymentMethod: PaymentMethod;
   items: OrderItem[];
+  paymentToken?: string;
+  cardLast4?: string;
 }
 
 /**
- * Adaptador de Pedidos e Entregas (`vfs-orders-deliveries`) + API EfiPay.
- * Trilha completa: Pedido -> EfiPay (Cartão/Pix/Boleto) -> Validar Pagamento ->
- * Gerar NF-e -> Preparar Pedido (notifica canal interno com NF-e anexa) ->
- * Envio -> Dupla validação de entrega (janela de 7 dias).
+ * Serviço de Pedidos e Entregas sobre DynamoDB (`vfs-orders-deliveries`) +
+ * API EfiPay (`lib/payments/efipay-client.ts`) + AWS Lambda (`order-lifecycle`).
  */
 export async function listUserOrders(userId: string): Promise<OrderRecord[]> {
-  const store = getMemoryStore();
-  return store.orders.filter((o) => o.userId === userId);
+  return ordersRepository.listByUser(userId);
 }
 
 export async function listAllOrders(): Promise<OrderRecord[]> {
-  const store = getMemoryStore();
-  return [...store.orders];
+  return ordersRepository.listAll();
 }
 
 export async function createOrderWithEfipay(
   input: CreateOrderInput
 ): Promise<OrderRecord> {
-  const store = getMemoryStore();
   const totalAmount = input.items.reduce(
     (sum, item) => sum + item.unitPrice * item.quantity,
     0
   );
-  const seq = 1043 + store.orders.length;
+  const seq = Date.now().toString().slice(-4);
   const orderId = `ord_vfs_${seq}`;
   const orderCode = `#VFS-${seq}`;
-  const efipayChargeId = `efi_${input.paymentMethod}_${Date.now().toString().slice(-6)}`;
-  const nfeNumber = `NF-e 000.413.${seq.toString().slice(-3)}`;
-  const nfeAttachmentUrl = `/api/orders/${orderId}?nfe=pdf`;
 
-  // Em produção com EfiPay real, inicia como AWAITING_PAYMENT e o webhook
-  // `/api/payments/efipay/webhook` valida pagamento, emite NF-e e aciona o canal interno.
-  const autoValidateDemo = !VFS_ENV.efipay.clientId;
+  const charge = await createEfipayCharge({
+    orderId,
+    orderCode,
+    customerName: input.customerName,
+    customerDocument: input.customerDocument,
+    customerEmail: input.customerEmail,
+    paymentMethod: input.paymentMethod,
+    totalAmount,
+    items: input.items,
+    paymentToken: input.paymentToken,
+    cardLast4: input.cardLast4,
+  });
+
   const order: OrderRecord = {
     id: orderId,
     code: orderCode,
@@ -60,29 +62,26 @@ export async function createOrderWithEfipay(
     items: input.items,
     totalAmount,
     paymentMethod: input.paymentMethod,
-    efipayChargeId,
-    nfeNumber: autoValidateDemo ? nfeNumber : undefined,
-    nfeAttachmentUrl: autoValidateDemo ? nfeAttachmentUrl : undefined,
-    internalChannelNotified: autoValidateDemo,
-    status: autoValidateDemo ? "PREPARING" : "AWAITING_PAYMENT",
+    efipayChargeId: charge.chargeId,
+    paymentDetails: charge.paymentDetails,
+    internalChannelNotified: false,
+    status: charge.initialStatus,
     createdAt: new Date().toISOString(),
   };
 
-  store.orders.unshift(order);
+  await ordersRepository.save(order, {
+    type: "ORDER_CREATED",
+    detail: `Pedido ${orderCode} criado com cobrança EfiPay ${charge.chargeId} (${input.paymentMethod}).`,
+  });
 
-  if (autoValidateDemo) {
-    await notifyInternalOpsWithNfe({
-      orderCode,
-      nfeNumber,
-      nfeAttachmentUrl,
+  // Se o pagamento foi validado de imediato (ex.: Cartão aprovado na hora),
+  // dispara imediatamente NF-e no S3 + canal interno + notificação do cliente.
+  if (charge.initialStatus === "PAYMENT_VALIDATED") {
+    const lifecycle = await dispatchOrderLifecycleLambda({
+      type: "PAYMENT_CONFIRMED",
+      orderId: order.id,
     });
-    await enqueueUserNotification({
-      userId: input.userId,
-      kind: "nfe",
-      title: `Pedido ${orderCode} em preparação — ${nfeNumber}`,
-      message: `Pagamento (${input.paymentMethod}) validado via EfiPay. NF-e emitida e encaminhada em anexo para nossa equipe operacional.`,
-      href: "/pedidos",
-    });
+    if (lifecycle.order) return lifecycle.order;
   }
 
   return order;
@@ -91,62 +90,29 @@ export async function createOrderWithEfipay(
 export async function validateEfipayPaymentAndIssueNfe(
   orderId: string
 ): Promise<OrderRecord | null> {
-  const store = getMemoryStore();
-  const order = store.orders.find((o) => o.id === orderId);
+  const res = await dispatchOrderLifecycleLambda({
+    type: "PAYMENT_CONFIRMED",
+    orderId,
+  });
+  return res.order ?? null;
+}
+
+export async function validateEfipayPaymentByChargeId(
+  efipayChargeId: string
+): Promise<OrderRecord | null> {
+  const order = await ordersRepository.getByChargeId(efipayChargeId);
   if (!order) return null;
-
-  const nfeNumber =
-    order.nfeNumber ?? `NF-e 000.413.${Date.now().toString().slice(-3)}`;
-  const nfeAttachmentUrl = `/api/orders/${order.id}?nfe=pdf`;
-
-  order.nfeNumber = nfeNumber;
-  order.nfeAttachmentUrl = nfeAttachmentUrl;
-  order.status = "PREPARING";
-  order.internalChannelNotified = true;
-
-  await notifyInternalOpsWithNfe({
-    orderCode: order.code,
-    nfeNumber,
-    nfeAttachmentUrl,
-  });
-
-  await enqueueUserNotification({
-    userId: order.userId,
-    kind: "payment",
-    title: `Pagamento validado e ${nfeNumber} emitida (${order.code})`,
-    message:
-      "Seu pedido entrou em preparação. Nossa equipe operacional recebeu a NF-e em anexo.",
-    href: "/pedidos",
-  });
-
-  return order;
+  return validateEfipayPaymentAndIssueNfe(order.id);
 }
 
 export async function confirmOrderShipping(
   orderId: string
 ): Promise<OrderRecord | null> {
-  const store = getMemoryStore();
-  const order = store.orders.find((o) => o.id === orderId);
-  if (!order) return null;
-
-  const now = new Date();
-  const deadline = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-
-  order.status = "SHIPPED";
-  order.shippedAt = now.toISOString();
-  order.deliveryConfirmDeadlineAt = deadline.toISOString();
-  order.deliveryDaysRemaining = 7;
-
-  await enqueueUserNotification({
-    userId: order.userId,
-    kind: "delivery_window_7d",
-    title: `Pedido ${order.code} enviado — janela de 7 dias aberta`,
-    message:
-      "A VFS Castanhas confirmou o envio. Você tem até 7 dias para confirmar o recebimento ou apontar divergência.",
-    href: "/pedidos",
+  const res = await dispatchOrderLifecycleLambda({
+    type: "ORDER_SHIPPED",
+    orderId,
   });
-
-  return order;
+  return res.order ?? null;
 }
 
 export async function submitDeliveryFeedback(params: {
@@ -155,37 +121,20 @@ export async function submitDeliveryFeedback(params: {
   action: "confirm" | "dispute" | "expire_7d";
   note?: string;
 }): Promise<OrderRecord | null> {
-  const store = getMemoryStore();
-  const order = store.orders.find((o) => o.id === params.orderId);
-  if (!order) return null;
-  if (params.action !== "expire_7d" && order.userId !== params.userId) {
-    return null;
-  }
-
-  if (params.action === "confirm") {
-    order.status = "DELIVERED_CONFIRMED";
-    order.deliveryDaysRemaining = 0;
-    order.deliveryNote =
-      params.note?.trim() || "Recebimento confirmado pelo cliente.";
-  } else if (params.action === "dispute") {
-    order.status = "DELIVERY_DISPUTED";
-    order.deliveryNote =
-      params.note?.trim() ||
-      "Divergência apontada pelo cliente dentro da janela de 7 dias.";
-    await enqueueUserNotification({
-      userId: order.userId,
-      kind: "delivery_window_7d",
-      title: `Divergência registrada no pedido ${order.code}`,
-      message:
-        "Nossa equipe recebeu seu apontamento e já iniciou a tratativa.",
-      href: "/pedidos",
+  if (params.action === "expire_7d") {
+    const res = await dispatchOrderLifecycleLambda({
+      type: "SWEEP_7D_DEADLINE",
+      orderId: params.orderId,
     });
-  } else {
-    order.status = "DELIVERED_AUTO_CONFIRMED";
-    order.deliveryDaysRemaining = 0;
-    order.deliveryNote =
-      "Questionário encerrado após 7 dias sem manifestação — entrega confirmada automaticamente com apontamento registrado.";
+    return res.order ?? null;
   }
 
-  return order;
+  const res = await dispatchOrderLifecycleLambda({
+    type: "DELIVERY_FEEDBACK",
+    orderId: params.orderId,
+    userId: params.userId,
+    decision: params.action,
+    note: params.note,
+  });
+  return res.order ?? null;
 }

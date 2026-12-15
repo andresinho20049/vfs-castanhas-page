@@ -51,11 +51,20 @@ export function OrdersView() {
     setError(null);
     try {
       const res = await fetch("/api/orders", { cache: "no-store" });
-      if (!res.ok) throw new Error("Falha ao buscar pedidos.");
-      const data = (await res.json()) as { orders: OrderRecord[] };
-      setOrders(data.orders);
-    } catch {
-      setError("Não foi possível carregar seu histórico de pedidos.");
+      const data = (await res.json()) as {
+        orders?: OrderRecord[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error ?? "Falha ao buscar pedidos no DynamoDB.");
+      }
+      setOrders(data.orders ?? []);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Não foi possível carregar seu histórico de pedidos."
+      );
     } finally {
       setLoading(false);
     }
@@ -66,12 +75,21 @@ export function OrdersView() {
     async function init() {
       try {
         const res = await fetch("/api/orders", { cache: "no-store" });
-        if (!res.ok) throw new Error("Falha ao buscar pedidos.");
-        const data = (await res.json()) as { orders: OrderRecord[] };
-        if (!cancelled) setOrders(data.orders);
-      } catch {
+        const data = (await res.json()) as {
+          orders?: OrderRecord[];
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error ?? "Falha ao buscar pedidos no DynamoDB.");
+        }
+        if (!cancelled) setOrders(data.orders ?? []);
+      } catch (err) {
         if (!cancelled) {
-          setError("Não foi possível carregar seu histórico de pedidos.");
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Não foi possível carregar seu histórico de pedidos."
+          );
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -165,8 +183,25 @@ export function OrdersView() {
                       </StatusBadge>
                     </div>
                     <p className="text-xs text-ink-muted">
-                      EfiPay ({order.paymentMethod.toUpperCase()}) •{" "}
-                      {order.nfeNumber ?? "NF-e pendente"}
+                      EfiPay ({order.paymentMethod.toUpperCase()} •{" "}
+                      <span className="font-mono">{order.efipayChargeId}</span>)
+                      {" • "}
+                      {order.nfeNumber ? (
+                        order.nfeAttachmentUrl ? (
+                          <a
+                            href={order.nfeAttachmentUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-semibold text-brand underline underline-offset-4 hover:text-brand-hover"
+                          >
+                            {order.nfeNumber} (Baixar NF-e)
+                          </a>
+                        ) : (
+                          order.nfeNumber
+                        )
+                      ) : (
+                        "NF-e pendente"
+                      )}
                     </p>
                   </div>
 

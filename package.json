@@ -13,6 +13,12 @@
     "@aws-amplifygen3/backend-client-js": "^1.0.0",
     "@aws-amplifygen3/db-js": "^1.0.0",
     "@aws-amplifygen3/postgrest-js": "^1.0.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1190.0",
+    "@aws-sdk/client-dynamodb": "^3.1190.0",
+    "@aws-sdk/client-lambda": "^3.1190.0",
+    "@aws-sdk/client-s3": "^3.1190.0",
+    "@aws-sdk/lib-dynamodb": "^3.1190.0",
+    "@aws-sdk/s3-request-presigner": "^3.1190.0",
     "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"

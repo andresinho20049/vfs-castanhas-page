@@ -1,16 +1,11 @@
 import type { CommunityPostRecord } from "@/lib/types";
 import type { CommunityCategory } from "@/components/cards/community-card";
-import { getMemoryStore } from "@/lib/services/store";
-import { VFS_ENV } from "@/lib/services/env";
+import { communityRepository } from "@/lib/repositories/community-repository";
 
 export async function listCommunityPosts(
   includeUnpublished = false
 ): Promise<CommunityPostRecord[]> {
-  const store = getMemoryStore();
-  void VFS_ENV.tables.community;
-  return includeUnpublished
-    ? [...store.communityPosts]
-    : store.communityPosts.filter((p) => p.published);
+  return communityRepository.list(includeUnpublished);
 }
 
 export async function createCommunityPost(input: {
@@ -21,7 +16,6 @@ export async function createCommunityPost(input: {
   authorName: string;
   authorRole?: string;
 }): Promise<CommunityPostRecord> {
-  const store = getMemoryStore();
   const slug = input.title
     .toLowerCase()
     .normalize("NFD")
@@ -43,6 +37,5 @@ export async function createCommunityPost(input: {
     published: true,
   };
 
-  store.communityPosts.unshift(post);
-  return post;
+  return communityRepository.create(post);
 }

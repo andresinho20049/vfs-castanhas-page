@@ -1,122 +1,89 @@
-import { VFS_BRAND, type CommercialFront } from "@/lib/brand";
+import type { CommercialFront } from "@/lib/brand";
+import type { ChatbotMessageRecord, ChatbotProfileRecord } from "@/lib/types";
 import type { CartCardAction } from "@/components/chatbot/chatbot-shell";
-import { getMemoryStore } from "@/lib/services/store";
+import { chatbotProfileRepository } from "@/lib/repositories/chatbot-profile-repository";
 import { VFS_ENV } from "@/lib/services/env";
+import {
+  processChatbotTurn,
+  type ChatbotLambdaResponse,
+} from "@/lambdas/chatbot-cajuzinho/handler";
 
 export interface ChatbotReply {
   text: string;
   model: string;
+  provider: "api_gateway" | "bedrock" | "local_fallback";
   cardAction?: CartCardAction;
 }
 
 /**
- * Adaptador do Chatbot Recepcionista de Vendas via Amazon Bedrock utilizando o
- * LLM proprietário `https://ollama.com/andresinho20049/cajuzinho` + tabela
- * independente DynamoDB `vfs-users-chatbot-profile`.
+ * Roteador server-side do assistente de vendas Cajuzinho:
+ * 1) Quando `VFS_CHAT_API_GATEWAY_URL` está configurado, encaminha via
+ *    Amazon API Gateway -> Lambda -> Amazon Bedrock (`andresinho20049/cajuzinho`).
+ * 2) Em ambiente local ou se o gateway estiver indisponível (com fallback ativo),
+ *    executa a mesma Lambda `lambdas/chatbot-cajuzinho/handler.ts` em processo.
  */
 export async function generateCajuzinhoReply(params: {
   userId?: string;
   message: string;
   activeFront: CommercialFront;
 }): Promise<ChatbotReply> {
-  const store = getMemoryStore();
-  const lower = params.message.toLowerCase();
+  if (VFS_ENV.apiGateway.chatUrl) {
+    try {
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+      };
+      if (VFS_ENV.apiGateway.chatApiKey) {
+        headers["x-api-key"] = VFS_ENV.apiGateway.chatApiKey;
+      }
 
-  // Persiste histórico/perfil na tabela `vfs-users-chatbot-profile` (fallback local)
-  if (params.userId) {
-    const profile = store.chatbotProfiles.get(params.userId) ?? {
-      userId: params.userId,
-      preferredFront: params.activeFront,
-      history: [],
-    };
-    profile.preferredFront = lower.includes("atacado") || lower.includes("b2b") || lower.includes("lojista")
-      ? "b2b"
-      : profile.preferredFront;
-    profile.history.push({
-      sender: "user",
-      text: params.message,
-      at: new Date().toISOString(),
-    });
-    store.chatbotProfiles.set(params.userId, profile);
+      const res = await fetch(VFS_ENV.apiGateway.chatUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          userId: params.userId,
+          message: params.message,
+          activeFront: params.activeFront,
+        }),
+      });
+
+      if (res.ok) {
+        const data = (await res.json()) as ChatbotLambdaResponse;
+        return {
+          text: data.text,
+          model: data.model ?? VFS_ENV.bedrock.modelId,
+          provider: "api_gateway",
+          cardAction: data.cardAction,
+        };
+      }
+      console.warn(
+        `[VFS Chatbot] API Gateway retornou HTTP ${res.status}; acionando fallback local.`
+      );
+    } catch (err) {
+      console.warn(
+        "[VFS Chatbot] Erro ao contatar API Gateway; acionando fallback local:",
+        err instanceof Error ? err.message : err
+      );
+    }
   }
 
-  let text = "";
-  let cardAction: CartCardAction | undefined;
+  return processChatbotTurn({
+    userId: params.userId,
+    message: params.message,
+    activeFront: params.activeFront,
+  });
+}
 
-  if (
-    lower.includes("itanha") ||
-    lower.includes("onde") ||
-    lower.includes("chegar") ||
-    lower.includes("endere") ||
-    lower.includes("lugar") ||
-    lower.includes("adega") ||
-    lower.includes("hor")
-  ) {
-    text = `Nossa fábrica e espaço presencial ficam em Itanhaém - SP, de frente para o mar e ao lado de uma adega parceira com sinuca! Endereço: ${VFS_BRAND.location.fullAddress}. Funcionamos de Seg a Sex das 9h às 17h e Sábado das 9h às 13h (Dom fechado). Se quiser, já posso separar castanhas fresquinhas no seu carrinho.`;
-  } else if (
-    lower.includes("b2b") ||
-    lower.includes("atacado") ||
-    lower.includes("revend") ||
-    lower.includes("display") ||
-    lower.includes("lojista") ||
-    lower.includes("pdv")
-  ) {
-    text =
-      "Ótimo! No nosso Atacado B2B trabalhamos com abastecimento contínuo, NF-e automática após validação na EfiPay (Pix, Cartão ou Boleto) e dupla validação de entrega em até 7 dias. Preparei uma sugestão inicial com Caixa 5kg W1 e Doces Tradicionais — ela soma ao seu carrinho sem apagar itens manuais.";
-    cardAction = {
-      id: `ca_b2b_${Date.now()}`,
-      mode: "MERGE_PRESERVE_MANUAL",
-      title: "Sugestão Atacado B2B (Abastecimento)",
-      items: [
-        {
-          productId: "prod_caju_w1_caixa_5kg",
-          name: "Castanha de Caju W1 — Caixa Atacado",
-          presentation: "Caixa 5kg (a vácuo)",
-          quantityDelta: 2,
-          unitPrice: 445.0,
-        },
-        {
-          productId: "prod_doces_sortidos_12",
-          name: "Caixa Sortida de Doces Tradicionais",
-          presentation: "Caixa c/ 12 unidades",
-          quantityDelta: 2,
-          unitPrice: 58.0,
-        },
-      ],
-      ctaLabel: "Somar ao carrinho e ir ao pedido",
-      redirectTo: "/checkout",
-    };
-  } else {
-    text =
-      "Posso montar seu pedido rapidinho! No varejo (B2C), nossas campeãs são a Castanha de Caju W1 Torrada (Pote 250g) e a Castanha Caramelizada Artesanal. Clique abaixo para somar ao carrinho preservando os itens que você já escolheu manualmente.";
-    cardAction = {
-      id: `ca_b2c_${Date.now()}`,
-      mode: "MERGE_PRESERVE_MANUAL",
-      title: "Combo Varejo VFS (B2C)",
-      items: [
-        {
-          productId: "prod_caju_w1_250g",
-          name: "Castanha de Caju W1 Torrada",
-          presentation: "Pote 250g",
-          quantityDelta: 1,
-          unitPrice: 34.9,
-        },
-        {
-          productId: "prod_caju_caramelizada_300g",
-          name: "Castanha Caramelizada Artesanal",
-          presentation: "Pote 300g",
-          quantityDelta: 1,
-          unitPrice: 32.5,
-        },
-      ],
-      ctaLabel: "Somar ao carrinho e ir ao pedido",
-      redirectTo: "/checkout",
-    };
-  }
+export async function getChatbotHistory(userId: string): Promise<{
+  profile: ChatbotProfileRecord | null;
+  messages: ChatbotMessageRecord[];
+}> {
+  const [profile, recent] = await Promise.all([
+    chatbotProfileRepository.getProfile(userId),
+    chatbotProfileRepository.listRecentMessages(userId, 20),
+  ]);
 
   return {
-    text,
-    model: VFS_ENV.bedrock.modelId,
-    cardAction,
+    profile,
+    messages: [...recent].reverse(),
   };
 }

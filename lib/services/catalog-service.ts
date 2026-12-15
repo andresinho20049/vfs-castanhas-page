@@ -1,13 +1,14 @@
 import type { CatalogProduct, ProductCategory } from "@/lib/types";
 import type { ProductFrontScope } from "@/lib/brand";
-import { getMemoryStore } from "@/lib/services/store";
-import { VFS_ENV } from "@/lib/services/env";
+import { catalogRepository } from "@/lib/repositories/catalog-repository";
+import { deleteFromS3 } from "@/lib/aws/s3-storage";
 
 export interface ListProductsFilter {
   front?: ProductFrontScope;
   category?: ProductCategory | "all";
   query?: string;
   includeInactive?: boolean;
+  includeArchived?: boolean;
 }
 
 export interface CreateProductInput {
@@ -21,18 +22,21 @@ export interface CreateProductInput {
   consultPrice: boolean;
   minVolumeNote?: string;
   highlightTag?: string;
+  stockQuantity?: number;
+  imageKey?: string;
+  imageUrl?: string;
   sku?: string;
 }
 
 /**
- * Adaptador de catálogo sobre a tabela independente DynamoDB `vfs-catalog-products`
- * (`VFS_ENV.tables.products`). Em ambiente sem credenciais AWS, opera com fallback local.
+ * Serviço de catálogo sobre a tabela exclusiva DynamoDB `vfs-catalog-products`.
  */
 export async function listProducts(
   filter: ListProductsFilter = {}
 ): Promise<CatalogProduct[]> {
-  const store = getMemoryStore();
-  let items = [...store.products];
+  let items = await catalogRepository.listAll({
+    includeArchived: filter.includeArchived,
+  });
 
   if (!filter.includeInactive) {
     items = items.filter((p) => p.active);
@@ -63,7 +67,6 @@ export async function listProducts(
 export async function createProduct(
   input: CreateProductInput
 ): Promise<CatalogProduct> {
-  const store = getMemoryStore();
   const slugBase = input.name
     .toLowerCase()
     .normalize("NFD")
@@ -84,6 +87,9 @@ export async function createProduct(
     consultPrice: input.consultPrice || input.price == null,
     minVolumeNote: input.minVolumeNote?.trim() || undefined,
     highlightTag: input.highlightTag?.trim() || undefined,
+    stockQuantity: input.stockQuantity,
+    imageKey: input.imageKey?.trim() || undefined,
+    imageUrl: input.imageUrl?.trim() || undefined,
     active: true,
     sku:
       input.sku?.trim() ||
@@ -91,20 +97,16 @@ export async function createProduct(
     updatedAt: new Date().toISOString(),
   };
 
-  store.products.unshift(created);
-  void VFS_ENV.tables.products;
-  return created;
+  return catalogRepository.save(created);
 }
 
 export async function updateProduct(
   id: string,
   patch: Partial<Omit<CatalogProduct, "id" | "slug">>
 ): Promise<CatalogProduct | null> {
-  const store = getMemoryStore();
-  const index = store.products.findIndex((p) => p.id === id);
-  if (index === -1) return null;
+  const current = await catalogRepository.getById(id);
+  if (!current) return null;
 
-  const current = store.products[index];
   const nextConsult =
     patch.consultPrice !== undefined
       ? patch.consultPrice
@@ -122,6 +124,26 @@ export async function updateProduct(
     updatedAt: new Date().toISOString(),
   };
 
-  store.products[index] = updated;
-  return updated;
+  return catalogRepository.save(updated);
+}
+
+export async function archiveProduct(
+  id: string
+): Promise<CatalogProduct | null> {
+  return catalogRepository.archive(id);
+}
+
+export async function deleteProduct(id: string): Promise<boolean> {
+  const existing = await catalogRepository.getById(id);
+  if (!existing) return false;
+
+  if (existing.imageKey) {
+    try {
+      await deleteFromS3(existing.imageKey);
+    } catch {
+      // mantém remoção no DynamoDB mesmo se objeto S3 já tiver sido removido
+    }
+  }
+
+  return catalogRepository.remove(id);
 }
