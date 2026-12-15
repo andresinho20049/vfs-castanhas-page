@@ -199,7 +199,7 @@ export function VfsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    await fetch("/api/auth/session", { method: "DELETE" });
+    await fetch("/api/auth/logout", { method: "POST" });
     setSession({ authenticated: false, role: "visitor" });
     setUnreadNotifications(0);
     router.push("/");

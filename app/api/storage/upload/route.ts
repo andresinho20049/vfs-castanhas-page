@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "@/lib/auth/session";
+import {
+  getServerSession,
+  isAdminSession,
+  isStaffSession,
+} from "@/lib/auth/session";
 import {
   createPresignedUploadUrl,
   isValidS3Folder,
@@ -10,21 +14,25 @@ import {
 
 /**
  * Rota segura server-side para upload no bucket S3 único (`VFS_S3_BUCKET`).
- * - `multipart/form-data`: faz upload direto server-side via `PutObjectCommand`
- *   na pasta/subpasta informada (ex.: `produtos/imagens/<productId>/...`).
- * - `application/json`: gera URL pré-assinada (PUT) para upload direto do browser.
+ * - `Admin`: todas as pastas (`produtos/imagens`, `pedidos/nfe`, `comunidade/midia`, `documentos`).
+ * - `staff_ops`: pastas operacionais (`pedidos/nfe`, `comunidade/midia`, `documentos`).
  */
 export async function POST(request: Request) {
   const session = await getServerSession();
-  if (
-    !session.authenticated ||
-    (session.role !== "admin" && session.role !== "staff_ops")
-  ) {
+  if (!session.authenticated) {
+    return NextResponse.json(
+      { error: "Autenticação necessária para envio de arquivos." },
+      { status: 401 }
+    );
+  }
+  if (!isStaffSession(session)) {
     return NextResponse.json(
       { error: "Permissão administrativa necessária para envio de arquivos." },
       { status: 403 }
     );
   }
+
+  const adminUser = isAdminSession(session);
 
   try {
     const contentType = request.headers.get("content-type") ?? "";
@@ -49,6 +57,16 @@ export async function POST(request: Request) {
         return NextResponse.json(
           { error: `Pasta S3 não permitida: ${rawFolder}` },
           { status: 400 }
+        );
+      }
+
+      if (rawFolder === VFS_S3_FOLDERS.produtosImagens && !adminUser) {
+        return NextResponse.json(
+          {
+            error:
+              "Upload de imagens do catálogo (produtos/imagens) é restrito ao grupo Admin.",
+          },
+          { status: 403 }
         );
       }
 
@@ -84,6 +102,16 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: `Pasta S3 não permitida: ${folder}` },
         { status: 400 }
+      );
+    }
+
+    if (folder === VFS_S3_FOLDERS.produtosImagens && !adminUser) {
+      return NextResponse.json(
+        {
+          error:
+            "Upload de imagens do catálogo (produtos/imagens) é restrito ao grupo Admin.",
+        },
+        { status: 403 }
       );
     }
 

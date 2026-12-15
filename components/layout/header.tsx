@@ -16,7 +16,9 @@ import {
 export interface HeaderSession {
   authenticated: boolean;
   name?: string;
+  email?: string;
   role?: UserRole;
+  groups?: string[];
 }
 
 export interface HeaderProps {
@@ -26,6 +28,7 @@ export interface HeaderProps {
   cartPulseKey?: number;
   unreadNotifications?: number;
   onNotificationsClick?: () => void;
+  onLogout?: () => void;
   session?: HeaderSession;
   currentPath?: string;
   className?: string;
@@ -45,15 +48,24 @@ export function Header({
   cartPulseKey = 0,
   unreadNotifications = 0,
   onNotificationsClick,
+  onLogout,
   session = { authenticated: false, role: "visitor" },
   currentPath = "/",
   className,
 }: HeaderProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
 
+  const normalizedGroups = (session.groups ?? []).map((g) => g.toLowerCase());
+  const isAdmin =
+    session.authenticated &&
+    (session.role === "admin" || normalizedGroups.includes("admin"));
   const isStaff =
     session.authenticated &&
-    (session.role === "admin" || session.role === "staff_ops");
+    (isAdmin ||
+      session.role === "staff_ops" ||
+      normalizedGroups.includes("staff_ops"));
+  const consoleLabel = isAdmin ? "Console Admin" : "Console Ops";
 
   return (
     <header
@@ -109,9 +121,14 @@ export function Header({
           {isStaff && (
             <Link
               href="/console"
-              className="ml-1 rounded-[var(--radius-vfs-sm)] border border-coastal-border bg-coastal-soft px-3 py-1.5 text-xs font-semibold text-coastal transition-colors hover:bg-coastal hover:text-ink-inverse"
+              className={cn(
+                "ml-1 rounded-[var(--radius-vfs-sm)] border border-coastal-border px-3 py-1.5 text-xs font-semibold transition-colors",
+                currentPath === "/console"
+                  ? "bg-coastal text-ink-inverse"
+                  : "bg-coastal-soft text-coastal hover:bg-coastal hover:text-ink-inverse"
+              )}
             >
-              Console Admin
+              {consoleLabel}
             </Link>
           )}
         </nav>
@@ -168,17 +185,87 @@ export function Header({
             </span>
           </Link>
 
-          {/* Status de Sessão */}
+          {/* Status de Sessão / Menu do Usuário */}
           {session.authenticated ? (
-            <Link
-              href="/pedidos"
-              className="hidden sm:inline-flex h-10 items-center gap-2 rounded-full border border-sand-border bg-surface-alt px-3.5 text-sm font-semibold text-ink transition-colors hover:bg-surface-warm"
-            >
-              <UserIcon className="h-4 w-4 text-coastal" />
-              <span className="max-w-28 truncate">
-                {session.name ?? "Minha conta"}
-              </span>
-            </Link>
+            <div className="relative hidden sm:block">
+              <button
+                type="button"
+                aria-expanded={userMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setUserMenuOpen((prev) => !prev)}
+                className="inline-flex h-10 items-center gap-2 rounded-full border border-sand-border bg-surface-alt px-3.5 text-sm font-semibold text-ink transition-colors hover:bg-surface-warm cursor-pointer"
+              >
+                <UserIcon className="h-4 w-4 text-coastal" />
+                <span className="max-w-28 truncate">
+                  {session.name ?? "Minha conta"}
+                </span>
+              </button>
+
+              {userMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-60 rounded-[var(--radius-vfs-lg)] border border-sand-border bg-surface p-2 shadow-vfs-card"
+                >
+                  <div className="border-b border-sand-border px-3 py-2">
+                    <p className="truncate text-sm font-semibold text-ink">
+                      {session.name ?? "Minha conta"}
+                    </p>
+                    {session.email && (
+                      <p className="truncate text-xs text-ink-muted">
+                        {session.email}
+                      </p>
+                    )}
+                    {isStaff && (
+                      <span className="mt-1 inline-block rounded-full bg-coastal-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-coastal">
+                        {isAdmin ? "Admin" : "staff_ops"}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-1 flex flex-col gap-0.5 text-sm">
+                    <Link
+                      href="/pedidos"
+                      role="menuitem"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="rounded-[var(--radius-vfs-sm)] px-3 py-2 font-medium text-ink-secondary hover:bg-surface-alt hover:text-ink"
+                    >
+                      Meus pedidos
+                    </Link>
+                    <Link
+                      href="/notificacoes"
+                      role="menuitem"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="rounded-[var(--radius-vfs-sm)] px-3 py-2 font-medium text-ink-secondary hover:bg-surface-alt hover:text-ink"
+                    >
+                      Notificações
+                    </Link>
+                    {isStaff && (
+                      <Link
+                        href="/console"
+                        role="menuitem"
+                        onClick={() => setUserMenuOpen(false)}
+                        className="rounded-[var(--radius-vfs-sm)] px-3 py-2 font-semibold text-coastal hover:bg-coastal-soft"
+                      >
+                        {consoleLabel}
+                      </Link>
+                    )}
+                    {onLogout && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          onLogout();
+                        }}
+                        className="mt-1 border-t border-sand-border px-3 pt-2 pb-1.5 text-left font-semibold text-status-error hover:bg-status-error-soft cursor-pointer rounded-[var(--radius-vfs-sm)]"
+                      >
+                        Sair da conta
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           ) : (
             <Link
               href="/login"
@@ -237,20 +324,36 @@ export function Header({
                 onClick={() => setMobileOpen(false)}
                 className="rounded-[var(--radius-vfs-sm)] bg-coastal-soft px-3 py-2.5 text-sm font-semibold text-coastal"
               >
-                Console Administrativo
+                {consoleLabel}
               </Link>
             )}
 
             <div className="mt-2 border-t border-sand-border pt-3">
               {session.authenticated ? (
-                <Link
-                  href="/pedidos"
-                  onClick={() => setMobileOpen(false)}
-                  className="flex items-center gap-2 rounded-[var(--radius-vfs-sm)] bg-surface-alt px-3 py-2.5 text-sm font-semibold text-ink"
-                >
-                  <UserIcon className="h-4 w-4 text-coastal" />
-                  <span>{session.name ?? "Minha conta"} • Meus pedidos</span>
-                </Link>
+                <div className="flex flex-col gap-2">
+                  <Link
+                    href="/pedidos"
+                    onClick={() => setMobileOpen(false)}
+                    className="flex items-center gap-2 rounded-[var(--radius-vfs-sm)] bg-surface-alt px-3 py-2.5 text-sm font-semibold text-ink"
+                  >
+                    <UserIcon className="h-4 w-4 text-coastal" />
+                    <span className="truncate">
+                      {session.name ?? "Minha conta"} • Meus pedidos
+                    </span>
+                  </Link>
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileOpen(false);
+                        onLogout();
+                      }}
+                      className="rounded-[var(--radius-vfs-sm)] border border-status-error-border bg-status-error-soft px-3 py-2 text-center text-sm font-semibold text-status-error cursor-pointer"
+                    >
+                      Sair da conta
+                    </button>
+                  )}
+                </div>
               ) : (
                 <Link
                   href="/login"

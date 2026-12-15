@@ -1,15 +1,17 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "@/lib/auth/session";
+import { getServerSession, isStaffSession } from "@/lib/auth/session";
 import {
   createPresignedDownloadUrl,
   isAllowedS3Key,
   isSensitiveS3Key,
+  VFS_S3_FOLDERS,
   VfsStorageError,
 } from "@/lib/aws/s3-storage";
 
 /**
  * Resolve acesso seguro a arquivos do bucket S3 único via URL pré-assinada (GET).
- * Prefixos sensíveis (`pedidos/nfe/...`, `documentos/...`) exigem sessão autenticada.
+ * - `documentos/...`: restrito à equipe (`Admin` ou `staff_ops`).
+ * - `pedidos/nfe/...`: exige sessão autenticada.
  */
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -29,6 +31,15 @@ export async function GET(request: Request) {
       return NextResponse.json(
         { error: "Autenticação necessária para acessar este arquivo." },
         { status: 401 }
+      );
+    }
+    if (
+      key.startsWith(`${VFS_S3_FOLDERS.documentos}/`) &&
+      !isStaffSession(session)
+    ) {
+      return NextResponse.json(
+        { error: "Documentos internos são restritos à equipe VFS Castanhas." },
+        { status: 403 }
       );
     }
   }

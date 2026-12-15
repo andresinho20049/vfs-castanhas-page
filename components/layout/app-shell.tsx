@@ -17,6 +17,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     cartPulseKey,
     unreadNotifications,
     session,
+    logout,
     chatOpen,
     setChatOpen,
     messages,
@@ -37,7 +38,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         session={{
           authenticated: session.authenticated,
           name: session.name,
+          email: session.email,
           role: session.role,
+          groups: session.groups,
+        }}
+        onLogout={() => {
+          void logout();
         }}
         currentPath={pathname}
       />

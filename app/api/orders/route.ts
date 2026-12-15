@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "@/lib/auth/session";
+import { getServerSession, isStaffSession } from "@/lib/auth/session";
 import {
   createOrderWithEfipay,
   listAllOrders,
@@ -24,7 +24,7 @@ export async function GET(request: Request) {
 
   try {
     if (scope === "all") {
-      if (session.role !== "admin" && session.role !== "staff_ops") {
+      if (!isStaffSession(session)) {
         return NextResponse.json({ error: "Acesso restrito." }, { status: 403 });
       }
       const orders = await listAllOrders();

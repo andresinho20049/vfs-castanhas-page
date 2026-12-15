@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "@/lib/auth/session";
+import { getServerSession, isStaffSession } from "@/lib/auth/session";
 import {
   createCommunityPost,
   listCommunityPosts,
@@ -13,12 +13,15 @@ export async function GET() {
 
 export async function POST(request: Request) {
   const session = await getServerSession();
-  if (
-    !session.authenticated ||
-    (session.role !== "admin" && session.role !== "staff_ops")
-  ) {
+  if (!session.authenticated) {
     return NextResponse.json(
-      { error: "Permissão da equipe VFS necessária." },
+      { error: "Autenticação necessária." },
+      { status: 401 }
+    );
+  }
+  if (!isStaffSession(session)) {
+    return NextResponse.json(
+      { error: "Permissão da equipe VFS (Admin ou staff_ops) necessária." },
       { status: 403 }
     );
   }

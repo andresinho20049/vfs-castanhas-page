@@ -9,6 +9,7 @@ import type {
 } from "@/lib/types";
 import type { ProductFrontScope } from "@/lib/brand";
 import type { CommunityCategory } from "@/components/cards/community-card";
+import { useVfs } from "@/components/providers/vfs-provider";
 import {
   Button,
   FrontBadge,
@@ -50,7 +51,10 @@ const EMPTY_FORM = {
 };
 
 export function ConsoleView() {
-  const [tab, setTab] = useState<ConsoleTab>("produtos");
+  const { session } = useVfs();
+  const isAdmin = session.role === "admin";
+  const [selectedTab, setSelectedTab] = useState<ConsoleTab | null>(null);
+  const tab: ConsoleTab = selectedTab ?? (isAdmin ? "produtos" : "pedidos");
   const [products, setProducts] = useState<CatalogProduct[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [posts, setPosts] = useState<CommunityPostRecord[]>([]);
@@ -394,29 +398,38 @@ export function ConsoleView() {
     <div className="flex flex-col gap-6 pb-8">
       <header className="flex flex-wrap items-end justify-between gap-4 rounded-[var(--radius-vfs-xl)] border border-coastal-border bg-surface p-6 shadow-vfs-card">
         <div className="space-y-1">
-          <StatusBadge status="info">Console Administrativo • VFS</StatusBadge>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge status="info">
+              {isAdmin
+                ? "Console Administrativo • Grupo Admin"
+                : "Console Operacional • Grupo staff_ops"}
+            </StatusBadge>
+          </div>
           <h1 className="font-display text-3xl font-semibold text-ink">
-            Gestão de Catálogo, Operação e Comunidade
+            {isAdmin
+              ? "Gestão de Catálogo, Operação e Comunidade"
+              : "Operação de Pedidos, Envios e Comunidade"}
           </h1>
           <p className="text-sm text-ink-secondary">
-            Cadastre, edite e ative/pause produtos B2C e B2B, acompanhe NF-e e
-            envios (janela de 7 dias) e publique na comunidade.
+            {isAdmin
+              ? "Cadastre, edite e ative/pause produtos B2C e B2B, acompanhe NF-e e envios (janela de 7 dias) e publique na comunidade."
+              : "Acompanhe pagamentos EfiPay, NF-es, confirmações de envio (janela de 7 dias) e avisos da comunidade. Edição de catálogo/preços é restrita ao grupo Admin."}
           </p>
         </div>
 
         <div className="inline-flex rounded-full border border-sand-border bg-surface-alt p-1 text-xs font-semibold">
-          {(["produtos", "pedidos", "comunidade"] as ConsoleTab[]).map((t) => (
+          {(["pedidos", "comunidade", "produtos"] as ConsoleTab[]).map((t) => (
             <button
               key={t}
               type="button"
-              onClick={() => setTab(t)}
+              onClick={() => setSelectedTab(t)}
               className={`rounded-full px-3.5 py-1.5 capitalize transition-colors cursor-pointer ${
                 tab === t
                   ? "bg-coastal text-ink-inverse"
                   : "text-ink-secondary hover:text-ink"
               }`}
             >
-              {t}
+              {t === "produtos" && !isAdmin ? "Produtos (leitura)" : t}
             </button>
           ))}
         </div>
@@ -442,7 +455,8 @@ export function ConsoleView() {
         </div>
       ) : tab === "produtos" ? (
         <div className="grid gap-6 lg:grid-cols-12">
-          {/* Formulário CRUD */}
+          {/* Formulário CRUD (exclusivo do grupo Admin) */}
+          {isAdmin ? (
           <form
             onSubmit={handleSaveProduct}
             className="h-fit space-y-3.5 rounded-[var(--radius-vfs-lg)] border border-sand-border bg-surface p-5 shadow-vfs-card lg:col-span-5"
@@ -657,6 +671,17 @@ export function ConsoleView() {
               {form.id ? "Salvar alterações no DynamoDB" : "Cadastrar no catálogo"}
             </Button>
           </form>
+          ) : (
+            <div className="h-fit space-y-2 rounded-[var(--radius-vfs-lg)] border border-sand-border bg-surface-alt/70 p-5 text-sm text-ink-secondary lg:col-span-5">
+              <StatusBadge status="warning">Modo somente leitura</StatusBadge>
+              <h2 className="font-display text-lg font-semibold text-ink">
+                Catálogo restrito ao grupo Admin
+              </h2>
+              <p className="text-xs leading-relaxed">
+                Seu perfil operacional (<span className="font-mono font-semibold text-ink">staff_ops</span>) pode consultar o catálogo para conferência de SKUs e estoque, mas criação, alteração de preços, upload de fotos e exclusões de produtos exigem permissão do grupo <span className="font-mono font-semibold text-ink">Admin</span>.
+              </p>
+            </div>
+          )}
 
           {/* Lista de Produtos */}
           <div className="space-y-3 lg:col-span-7">
@@ -708,36 +733,38 @@ export function ConsoleView() {
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap shrink-0 items-center gap-1.5">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => startEditProduct(p)}
-                    >
-                      Editar
-                    </Button>
-                    <Button
-                      variant={p.active ? "secondary" : "primary"}
-                      size="sm"
-                      onClick={() => void handleToggleActive(p)}
-                    >
-                      {p.active ? "Pausar" : "Ativar"}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => void handleArchiveOrDelete(p, "archive")}
-                    >
-                      Arquivar
-                    </Button>
-                    <Button
-                      variant="danger"
-                      size="sm"
-                      onClick={() => void handleArchiveOrDelete(p, "hard")}
-                    >
-                      Remover
-                    </Button>
-                  </div>
+                  {isAdmin && (
+                    <div className="flex flex-wrap shrink-0 items-center gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => startEditProduct(p)}
+                      >
+                        Editar
+                      </Button>
+                      <Button
+                        variant={p.active ? "secondary" : "primary"}
+                        size="sm"
+                        onClick={() => void handleToggleActive(p)}
+                      >
+                        {p.active ? "Pausar" : "Ativar"}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void handleArchiveOrDelete(p, "archive")}
+                      >
+                        Arquivar
+                      </Button>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        onClick={() => void handleArchiveOrDelete(p, "hard")}
+                      >
+                        Remover
+                      </Button>
+                    </div>
+                  )}
                 </div>
               ))
             )}

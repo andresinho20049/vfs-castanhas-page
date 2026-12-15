@@ -78,3 +78,4 @@ A jornada completa (especialmente estruturante no B2B e aplicável à operação
 - [Negócio, Frentes Comerciais e Jornada](./docs/negocio-e-frentes.md) — B2C, B2B, comunidade, localização em Itanhaém, catálogo e fluxo pós-venda de 7 dias.
 - [Arquitetura AWS e Dados](./docs/arquitetura-aws.md) — Amplify Gen 3, Bedrock (`andresinho20049/cajuzinho`), Lambda de notificações, EfiPay e tabelas independentes no DynamoDB.
 - [Rotas e Permissões](./docs/rotas-e-permissoes.md) — Páginas públicas, área logada, console administrativo, APIs e regras de autorização.
+- [Configuração do Amazon Cognito](./docs/cognito-setup.md) — User Pool existente (`us-east-1_XwSvfu9uz`), grupos `Admin`/`staff_ops`, MFA/2FA e login social Google.

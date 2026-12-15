@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "@/lib/auth/session";
+import { getServerSession, isAdminSession } from "@/lib/auth/session";
 import {
   archiveProduct,
   deleteProduct,
@@ -13,9 +13,15 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   const session = await getServerSession();
-  if (!session.authenticated || session.role !== "admin") {
+  if (!session.authenticated) {
     return NextResponse.json(
-      { error: "Permissão administrativa necessária." },
+      { error: "Autenticação necessária." },
+      { status: 401 }
+    );
+  }
+  if (!isAdminSession(session)) {
+    return NextResponse.json(
+      { error: "Permissão do grupo Admin necessária para editar produtos." },
       { status: 403 }
     );
   }
@@ -58,9 +64,15 @@ export async function DELETE(
   context: { params: Promise<{ id: string }> }
 ) {
   const session = await getServerSession();
-  if (!session.authenticated || session.role !== "admin") {
+  if (!session.authenticated) {
     return NextResponse.json(
-      { error: "Permissão administrativa necessária." },
+      { error: "Autenticação necessária." },
+      { status: 401 }
+    );
+  }
+  if (!isAdminSession(session)) {
+    return NextResponse.json(
+      { error: "Permissão do grupo Admin necessária para remover produtos." },
       { status: 403 }
     );
   }

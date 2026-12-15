@@ -151,6 +151,8 @@ export interface UserSession {
   userId?: string;
   name?: string;
   email?: string;
+  picture?: string;
+  groups?: string[];
   role: UserRole;
   preferredFront?: CommercialFront;
 }

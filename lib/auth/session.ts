@@ -1,50 +1,88 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import type { CommercialFront } from "@/lib/brand";
 import type { UserSession } from "@/lib/types";
-import type { CommercialFront, UserRole } from "@/lib/brand";
+import type { CognitoTokenSet } from "@/lib/auth/cognito-client";
+import { CognitoAuthError } from "@/lib/auth/cognito-errors";
+import {
+  buildUserSessionFromClaims,
+  verifyCognitoJwt,
+} from "@/lib/auth/cognito-jwt";
+import { AUTH_COOKIE_NAMES } from "@/lib/auth/cookies";
 
-export const VFS_SESSION_COOKIE = "vfs_session";
-
-const ANONYMOUS_SESSION: UserSession = {
+export const ANONYMOUS_SESSION: UserSession = {
   authenticated: false,
   role: "visitor",
 };
 
-export function encodeSessionCookie(session: UserSession): string {
-  return Buffer.from(JSON.stringify(session), "utf-8").toString("base64url");
+/**
+ * Valida `id_token` e `access_token` contra o JWKS oficial do User Pool Cognito
+ * (`us-east-1_XwSvfu9uz`), confirma que pertencem ao mesmo `sub` e constrói a
+ * sessão sem expor nenhum token.
+ */
+export async function verifyTokenSetAndBuildSession(
+  tokens: Pick<CognitoTokenSet, "idToken" | "accessToken">,
+  preferredFront?: CommercialFront,
+  expectedNonce?: string
+): Promise<UserSession> {
+  const [idClaims, accessClaims] = await Promise.all([
+    verifyCognitoJwt(tokens.idToken, "id", { expectedNonce }),
+    verifyCognitoJwt(tokens.accessToken, "access"),
+  ]);
+
+  if (idClaims.sub !== accessClaims.sub) {
+    throw new CognitoAuthError(
+      "INVALID_TOKEN",
+      401,
+      "Tokens de autenticação inconsistentes (sub divergente)."
+    );
+  }
+
+  return buildUserSessionFromClaims(idClaims, accessClaims, preferredFront);
 }
 
-export function decodeSessionCookie(raw?: string): UserSession {
-  if (!raw) return ANONYMOUS_SESSION;
+/**
+ * Lê e valida a sessão no servidor a partir dos cookies HttpOnly do Cognito.
+ * Qualquer token ausente, expirado ou com assinatura inválida resulta em sessão anônima.
+ */
+export async function getServerSession(): Promise<UserSession> {
+  const cookieStore = await cookies();
+  const idToken = cookieStore.get(AUTH_COOKIE_NAMES.idToken)?.value;
+  const accessToken = cookieStore.get(AUTH_COOKIE_NAMES.accessToken)?.value;
+  const rawFront = cookieStore.get(AUTH_COOKIE_NAMES.preferredFront)?.value;
+  const preferredFront: CommercialFront = rawFront === "b2b" ? "b2b" : "b2c";
+
+  if (!idToken) {
+    return ANONYMOUS_SESSION;
+  }
+
   try {
-    const parsed = JSON.parse(
-      Buffer.from(raw, "base64url").toString("utf-8")
-    ) as Partial<UserSession>;
-    if (!parsed.authenticated || !parsed.userId || !parsed.role) {
-      return ANONYMOUS_SESSION;
+    const idClaims = await verifyCognitoJwt(idToken, "id");
+    let accessClaims = null;
+
+    if (accessToken) {
+      accessClaims = await verifyCognitoJwt(accessToken, "access");
+      if (accessClaims.sub !== idClaims.sub) {
+        return ANONYMOUS_SESSION;
+      }
     }
-    return {
-      authenticated: true,
-      userId: parsed.userId,
-      name: parsed.name ?? "Cliente VFS",
-      email: parsed.email,
-      role: parsed.role as UserRole,
-      preferredFront: parsed.preferredFront as CommercialFront | undefined,
-    };
+
+    return buildUserSessionFromClaims(idClaims, accessClaims, preferredFront);
   } catch {
     return ANONYMOUS_SESSION;
   }
 }
 
-/**
- * Lê a sessão no servidor.
- * Ponto de integração: ao ativar o Amplify Gen 3 Auth em produção, validar o
- * token/sessão emitido pelo `@aws-amplifygen3/auth-js` antes do fallback de cookie.
- */
-export async function getServerSession(): Promise<UserSession> {
-  const cookieStore = await cookies();
-  const raw = cookieStore.get(VFS_SESSION_COOKIE)?.value;
-  return decodeSessionCookie(raw);
+export function isAdminSession(session: UserSession): boolean {
+  if (!session.authenticated) return false;
+  if (session.role === "admin") return true;
+  return (session.groups ?? []).some((g) => g.toLowerCase() === "admin");
+}
+
+export function isStaffSession(session: UserSession): boolean {
+  if (!session.authenticated) return false;
+  if (isAdminSession(session) || session.role === "staff_ops") return true;
+  return (session.groups ?? []).some((g) => g.toLowerCase() === "staff_ops");
 }
 
 export async function requireAuth(nextPath: string): Promise<UserSession> {
@@ -57,7 +95,7 @@ export async function requireAuth(nextPath: string): Promise<UserSession> {
 
 export async function requireAdmin(nextPath = "/console"): Promise<UserSession> {
   const session = await requireAuth(nextPath);
-  if (session.role !== "admin" && session.role !== "staff_ops") {
+  if (!isStaffSession(session)) {
     redirect("/login?error=forbidden&next=" + encodeURIComponent(nextPath));
   }
   return session;

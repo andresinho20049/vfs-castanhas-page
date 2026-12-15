@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "@/lib/auth/session";
+import {
+  getServerSession,
+  isAdminSession,
+  isStaffSession,
+} from "@/lib/auth/session";
 import {
   createProduct,
   listProducts,
@@ -22,7 +26,13 @@ export async function GET(request: Request) {
 
   if (includeInactive || includeArchived) {
     const session = await getServerSession();
-    if (session.role !== "admin" && session.role !== "staff_ops") {
+    if (!session.authenticated) {
+      return NextResponse.json(
+        { error: "Autenticação necessária." },
+        { status: 401 }
+      );
+    }
+    if (!isStaffSession(session)) {
       return NextResponse.json({ error: "Acesso restrito." }, { status: 403 });
     }
   }
@@ -53,9 +63,15 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const session = await getServerSession();
-  if (!session.authenticated || session.role !== "admin") {
+  if (!session.authenticated) {
     return NextResponse.json(
-      { error: "Permissão administrativa necessária." },
+      { error: "Autenticação necessária." },
+      { status: 401 }
+    );
+  }
+  if (!isAdminSession(session)) {
+    return NextResponse.json(
+      { error: "Permissão do grupo Admin necessária para cadastrar produtos." },
       { status: 403 }
     );
   }

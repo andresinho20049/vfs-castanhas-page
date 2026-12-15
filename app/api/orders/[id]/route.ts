@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "@/lib/auth/session";
+import { getServerSession, isStaffSession } from "@/lib/auth/session";
 import {
   confirmOrderShipping,
   submitDeliveryFeedback,
@@ -40,7 +40,7 @@ export async function PATCH(
       body.action === "ship" ||
       body.action === "expire_7d"
     ) {
-      if (session.role !== "admin" && session.role !== "staff_ops") {
+      if (!isStaffSession(session)) {
         return NextResponse.json({ error: "Acesso restrito." }, { status: 403 });
       }
       const order =
