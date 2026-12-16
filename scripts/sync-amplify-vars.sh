@@ -27,7 +27,7 @@ COGNITO_DOMAIN_OVERRIDE="${NEXT_PUBLIC_COGNITO_DOMAIN:-}"
 PROMPT_SECRETS="false"
 DRY_RUN="false"
 
-log()  { printf '[sync-amplify-vars] %s\n' "$*"; }
+log()  { printf '[sync-amplify-vars] %s\n' "$*" >&2; }
 warn() { printf '[sync-amplify-vars][WARN] %s\n' "$*" >&2; }
 err()  { printf '[sync-amplify-vars][ERROR] %s\n' "$*" >&2; exit 1; }
 
@@ -172,6 +172,7 @@ ORDER_LAMBDA="$(get_output "$OUTPUTS_JSON" "OrderLifecycleLambdaName")"
 CHATBOT_LAMBDA="$(get_output "$OUTPUTS_JSON" "ChatbotLambdaName")"
 CHAT_API_URL="$(get_output "$OUTPUTS_JSON" "ChatbotApiGatewayUrl")"
 COGNITO_POOL_ID="$(get_output "$OUTPUTS_JSON" "CognitoUserPoolId")"
+RUNTIME_POLICY_ARN="$(get_output "$OUTPUTS_JSON" "RuntimeIamPolicyArn")"
 
 # Auto-detecção opcional de App Client e Domain no Cognito existente
 COGNITO_CLIENT_ID="$COGNITO_CLIENT_ID_OVERRIDE"
@@ -290,6 +291,41 @@ EOF
     printf '  aws amplifygen3 var set %s --secret --env %s --region %s%s\n' \
       "$secret_key" "$AMPLIFY_ENV" "$REGION" "${AMPLIFY_APP_ID:+ --app $AMPLIFY_APP_ID}"
   done
+fi
+
+SSR_ROLE_NAME="$(aws iam list-roles \
+  --query "Roles[?contains(RoleName, 'amplify') || contains(RoleName, 'Amplify')].RoleName | [0]" \
+  --output text \
+  --no-cli-pager 2>/dev/null || true)"
+[[ -z "$SSR_ROLE_NAME" || "$SSR_ROLE_NAME" == "None" ]] && SSR_ROLE_NAME="<AMPLIFY_GEN3_SSR_ROLE_NAME>"
+POLICY_ARN_DISPLAY="${RUNTIME_POLICY_ARN:-<RUNTIME_IAM_POLICY_ARN>}"
+
+if [[ "$DRY_RUN" != "true" ]]; then
+  cat <<EOF
+
+=====================================================================
+=== Próximos Passos (${AMPLIFY_ENV}) — Valores Atualizados ===
+=====================================================================
+
+1) [Setup / Cognito] Garanta grupos RBAC, MFA e URLs de callback/logout para ${APP_BASE_URL}:
+   export COGNITO_USER_POOL_ID="${COGNITO_POOL_ID}"
+   ./scripts/cognito-setup.sh setup-groups
+   ./scripts/cognito-setup.sh setup-mfa
+   ./scripts/cognito-setup.sh update-app-client
+
+2) [Setup / IAM] Confirme a Role SSR do Amplify (${APP_BASE_URL}) e anexe a policy:
+   aws iam attach-role-policy \\
+     --role-name "${SSR_ROLE_NAME}" \\
+     --policy-arn "${POLICY_ARN_DISPLAY}" \\
+     --region "${REGION}"
+
+3) [Start / Deploy] Publique a aplicação no Amplify Gen 3 (${AMPLIFY_ENV}):
+   aws amplifygen3 deploy --env ${AMPLIFY_ENV}
+
+4) [Validação] Acesse o ambiente e teste os endpoints:
+   - App:      ${APP_BASE_URL}
+   - Chatbot:  POST ${CHAT_API_URL}
+EOF
 fi
 
 log "Sincronização concluída para o ambiente Amplify Gen 3 '$AMPLIFY_ENV'."
