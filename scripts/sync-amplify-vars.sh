@@ -2,16 +2,11 @@
 # =============================================================================
 # VFS Castanhas — Sincronização de Variáveis com AWS Amplify Gen 3
 # =============================================================================
-# Lê os Outputs da stack CloudFormation e aplica todas as variáveis não
-# sensíveis via `aws amplifygen3 var set` no ambiente alvo (preview|production).
+# Lê os Outputs da stack CloudFormation e aplica as variáveis não sensíveis
+# via `aws amplifygen3 var set` no ambiente alvo (preview|production).
 #
 # Segredos externos (EFIPAY_*, VFS_BEDROCK_MODEL_ARN) nunca são expostos em
 # linha de comando: use --prompt-secrets ou execute os comandos exibidos ao final.
-#
-# Uso:
-#   ./scripts/sync-amplify-vars.sh --env preview
-#   ./scripts/sync-amplify-vars.sh --env production --prompt-secrets
-#   ./scripts/sync-amplify-vars.sh --env preview --dry-run
 # =============================================================================
 
 set -euo pipefail
@@ -20,10 +15,11 @@ USERNAME="${VFS_USERNAME:-andresinho20049}"
 REGION="${AWS_REGION:-us-east-1}"
 TARGET_ENV="preview"
 AMPLIFY_APP_ID="${AMPLIFY_APP_ID:-}"
-ALLOW_LOCAL_FALLBACK="false"
+ALLOW_LOCAL_FALLBACK="${VFS_ALLOW_LOCAL_FALLBACK:-false}"
 BEDROCK_INVOKE_REMOTE="${VFS_BEDROCK_INVOKE_REMOTE:-false}"
 COGNITO_CLIENT_ID_OVERRIDE="${NEXT_PUBLIC_COGNITO_CLIENT_ID:-${NEXT_PUBLIC_COGNITO_APP_CLIENT_ID:-${COGNITO_APP_CLIENT_ID:-}}}"
 COGNITO_DOMAIN_OVERRIDE="${NEXT_PUBLIC_COGNITO_DOMAIN:-}"
+INCLUDE_COMMUNITY="${VFS_INCLUDE_COMMUNITY:-false}"
 PROMPT_SECRETS="false"
 DRY_RUN="false"
 
@@ -44,6 +40,7 @@ Opções:
   --bedrock-invoke-remote <bool>   Define VFS_BEDROCK_INVOKE_REMOTE (padrão: false)
   --cognito-client-id <id>         Override explícito para NEXT_PUBLIC_COGNITO_CLIENT_ID
   --cognito-domain <host>          Override explícito para NEXT_PUBLIC_COGNITO_DOMAIN (sem https://)
+  --include-community              Inclui VFS_DDB_TABLE_COMMUNITY (desativado por padrão)
   --prompt-secrets                 Solicita interativamente os segredos (EfiPay + Bedrock ARN) via stdin seguro
   --dry-run                        Exibe os comandos `aws amplifygen3 var set` sem aplicá-los
   -h, --help                       Exibe esta ajuda
@@ -83,6 +80,10 @@ while [[ $# -gt 0 ]]; do
     --cognito-domain)
       COGNITO_DOMAIN_OVERRIDE="${2:-}"
       shift 2
+      ;;
+    --include-community)
+      INCLUDE_COMMUNITY="true"
+      shift
       ;;
     --prompt-secrets)
       PROMPT_SECRETS="true"
@@ -174,7 +175,6 @@ CHAT_API_URL="$(get_output "$OUTPUTS_JSON" "ChatbotApiGatewayUrl")"
 COGNITO_POOL_ID="$(get_output "$OUTPUTS_JSON" "CognitoUserPoolId")"
 RUNTIME_POLICY_ARN="$(get_output "$OUTPUTS_JSON" "RuntimeIamPolicyArn")"
 
-# Auto-detecção opcional de App Client e Domain no Cognito existente
 COGNITO_CLIENT_ID="$COGNITO_CLIENT_ID_OVERRIDE"
 COGNITO_DOMAIN="$COGNITO_DOMAIN_OVERRIDE"
 
@@ -212,7 +212,9 @@ set_amplify_var "VFS_ALLOW_LOCAL_FALLBACK" "$ALLOW_LOCAL_FALLBACK"
 
 set_amplify_var "VFS_DDB_TABLE_PRODUCTS" "$PRODUCTS_TABLE"
 set_amplify_var "VFS_DDB_TABLE_ORDERS" "$ORDERS_TABLE"
-set_amplify_var "VFS_DDB_TABLE_COMMUNITY" "$COMMUNITY_TABLE"
+if [[ "$INCLUDE_COMMUNITY" == "true" && -n "$COMMUNITY_TABLE" ]]; then
+  set_amplify_var "VFS_DDB_TABLE_COMMUNITY" "$COMMUNITY_TABLE"
+fi
 set_amplify_var "VFS_DDB_TABLE_CHATBOT_PROFILE" "$CHATBOT_PROFILE_TABLE"
 set_amplify_var "VFS_DDB_TABLE_NOTIFICATIONS" "$NOTIFICATIONS_TABLE"
 
@@ -299,6 +301,7 @@ SSR_ROLE_NAME="$(aws iam list-roles \
   --no-cli-pager 2>/dev/null || true)"
 [[ -z "$SSR_ROLE_NAME" || "$SSR_ROLE_NAME" == "None" ]] && SSR_ROLE_NAME="<AMPLIFY_GEN3_SSR_ROLE_NAME>"
 POLICY_ARN_DISPLAY="${RUNTIME_POLICY_ARN:-<RUNTIME_IAM_POLICY_ARN>}"
+CLIENT_ID_DISPLAY="${COGNITO_CLIENT_ID:-${COGNITO_APP_CLIENT_ID:-<COGNITO_APP_CLIENT_ID>}}"
 
 if [[ "$DRY_RUN" != "true" ]]; then
   cat <<EOF
@@ -309,6 +312,7 @@ if [[ "$DRY_RUN" != "true" ]]; then
 
 1) [Setup / Cognito] Garanta grupos RBAC, MFA e URLs de callback/logout para ${APP_BASE_URL}:
    export COGNITO_USER_POOL_ID="${COGNITO_POOL_ID}"
+   export COGNITO_APP_CLIENT_ID="${CLIENT_ID_DISPLAY}"
    ./scripts/cognito-setup.sh setup-groups
    ./scripts/cognito-setup.sh setup-mfa
    ./scripts/cognito-setup.sh update-app-client
@@ -323,8 +327,8 @@ if [[ "$DRY_RUN" != "true" ]]; then
    aws amplifygen3 deploy --env ${AMPLIFY_ENV}
 
 4) [Validação] Acesse o ambiente e teste os endpoints:
-   - App:      ${APP_BASE_URL}
-   - Chatbot:  POST ${CHAT_API_URL}
+- App:      ${APP_BASE_URL}
+- Chatbot:  POST ${CHAT_API_URL}
 EOF
 fi
 
