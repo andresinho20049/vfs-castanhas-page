@@ -1,5 +1,10 @@
 # VFS Castanhas & Doces — Governança, Compliance & Plataforma AI-First (`vfs-castanhas-page`)
 
+<p align="center">
+  <img src="public/assets/cajuzinho.png" alt="Cajuzinho" width="220" /><br />
+  <sub>Cajuzinho — assistente e mascote da VFS Castanhas &amp; Doces</sub>
+</p>
+
 Plataforma digital e console operacional da **VFS Castanhas & Doces**, construída em **Next.js (App Router)** sobre **AWS Amplify Gen 3** sob o conceito **AI-First** com **Workflow Agent end-to-end**. A solução apoia **Admins** e **Operators** na gestão de estoque, vendas, extratos de movimentação e governança, ao mesmo tempo em que atua como recepcionista inteligente para novos clientes e parceiros comerciais — com forte operação em **Itanhaém e Região**, expansão consolidada no **Litoral Norte** e **Interior de São Paulo**, e trajetória de expansão nacional.
 
 > **Aviso de marca e compliance:** A licença de código (`LICENSE`) rege a reutilização arquitetural; nomes comerciais, logotipos, mascote (castanha de boné vermelho) e identidade da **VFS Castanhas** não são licenciados para uso indevido. Consulte `TRADEMARKS.md` antes de derivar o projeto.
